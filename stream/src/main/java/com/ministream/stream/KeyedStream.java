@@ -21,6 +21,15 @@ public class KeyedStream<K, T> extends DataStream<T> {
         return key;
     }
 
+    /**
+     * Runs a KeyedProcessFunction on each record, with per key state and timers. The supplier is
+     * called once per parallel subtask, as in process(MyFunction::new), so no two subtasks share
+     * a function instance or its state handles.
+     */
+    public <R> DataStream<R> process(java.util.function.Supplier<? extends com.ministream.stream.functions.KeyedProcessFunction<K, T, R>> function) {
+        return then("KeyedProcess", () -> new com.ministream.stream.operators.KeyedProcessOperator<>(key, function.get()));
+    }
+
     /** Cuts each key's records into event-time windows. */
     public WindowedStream<K, T> window(com.ministream.stream.windows.WindowAssigner assigner) {
         return new WindowedStream<>(this, assigner);
