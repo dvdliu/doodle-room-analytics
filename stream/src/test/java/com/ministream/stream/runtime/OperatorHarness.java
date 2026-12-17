@@ -56,7 +56,12 @@ public final class OperatorHarness<OUT> {
     }
 
     public void element(Object value, long timestamp) throws Exception {
-        operator.processElement(0, new StreamRecord<>(value, timestamp));
+        element(0, value, timestamp);
+    }
+
+    /** Sends a record to one input of a two-input operator, 0 for the left and 1 for the right. */
+    public void element(int input, Object value, long timestamp) throws Exception {
+        operator.processElement(input, new StreamRecord<>(value, timestamp));
     }
 
     public void watermark(long wm) throws Exception {

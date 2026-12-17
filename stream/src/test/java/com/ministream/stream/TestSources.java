@@ -93,6 +93,31 @@ final class TestSources {
         }
     }
 
+    /**
+     * Acts like a transactional sink. Writes are pending until the checkpoint barrier reaches the
+     * sink and flushes it, and only then are they kept. Whatever a failed attempt wrote after its
+     * last checkpoint is thrown away with its writer, so the final result has to come from the
+     * restored state and the replay alone. That makes lost state show up every time, instead of
+     * being hidden by results the failed attempt happened to send before it crashed.
+     */
+    static final class CommittingSink<T> implements Sink<T> {
+        final java.util.Set<T> committed = ConcurrentHashMap.newKeySet();
+
+        public SinkWriter<T> createWriter(int subtask, int parallelism) {
+            List<T> pending = new ArrayList<>();
+            return new SinkWriter<>() {
+                public void write(T value, long ts) {
+                    pending.add(value);
+                }
+
+                public void flush() {
+                    committed.addAll(pending);
+                    pending.clear();
+                }
+            };
+        }
+    }
+
     /** Remembers which sink subtask saw each value. */
     static final class SubtaskSink<T> implements Sink<T> {
         final Map<T, List<Integer>> seenBy = new ConcurrentHashMap<>();

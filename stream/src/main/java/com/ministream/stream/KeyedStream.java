@@ -30,6 +30,14 @@ public class KeyedStream<K, T> extends DataStream<T> {
         return then("KeyedProcess", () -> new com.ministream.stream.operators.KeyedProcessOperator<>(key, function.get()));
     }
 
+    /**
+     * Joins this stream with another keyed stream on key and event time. Both keys must be of the
+     * same type and equal for records that should match.
+     */
+    public <B> IntervalJoin<K, T, B> intervalJoin(KeyedStream<K, B> other) {
+        return new IntervalJoin<>(this, other);
+    }
+
     /** Cuts each key's records into event-time windows. */
     public WindowedStream<K, T> window(com.ministream.stream.windows.WindowAssigner assigner) {
         return new WindowedStream<>(this, assigner);

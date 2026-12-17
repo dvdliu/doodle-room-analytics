@@ -44,7 +44,15 @@ abstract class Task implements Runnable {
 
     /** Serializes the state right away, in this thread, so later changes cannot leak into the checkpoint. */
     void acknowledgeCheckpoint(long checkpointId, Object state) throws java.io.IOException {
-        attempt.acknowledge(checkpointId, this, StateSerde.toBytes(state));
+        byte[] bytes;
+        try {
+            bytes = StateSerde.toBytes(state);
+        } catch (java.io.NotSerializableException e) {
+            throw new IllegalStateException("checkpoint " + checkpointId + " failed because " + this + " keeps a "
+                    + e.getMessage() + " in its state. Everything kept in state, such as keys, accumulators, and "
+                    + "records buffered by a join, must implement java.io.Serializable.", e);
+        }
+        attempt.acknowledge(checkpointId, this, bytes);
     }
 
     void addOutput(EdgeWriter writer) {

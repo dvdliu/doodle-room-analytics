@@ -108,8 +108,8 @@ public final class StreamEnvironment {
         return fromSource(CollectionSource.of(values), WatermarkStrategy.noWatermarks(), "Collection");
     }
 
-    Transformation addOperator(String name, Supplier<StreamOperator<?>> factory, Transformation.Input input) {
-        Transformation t = Transformation.operator(graph.size(), name, factory, input);
+    Transformation addOperator(String name, Supplier<StreamOperator<?>> factory, Transformation.Input... inputs) {
+        Transformation t = Transformation.operator(graph.size(), name, factory, inputs);
         graph.add(t);
         return t;
     }
