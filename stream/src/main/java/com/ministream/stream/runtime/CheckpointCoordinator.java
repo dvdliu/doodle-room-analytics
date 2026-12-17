@@ -129,5 +129,10 @@ final class CheckpointCoordinator {
 
     void shutdown() {
         timer.shutdownNow();
+        try {
+            storage.close();
+        } catch (IOException e) {
+            LOG.log(System.Logger.Level.WARNING, "could not release the checkpoint directory", e);
+        }
     }
 }

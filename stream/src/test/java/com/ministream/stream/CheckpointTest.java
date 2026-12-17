@@ -120,7 +120,7 @@ class CheckpointTest {
         assertTrue(job.completedCheckpoints() >= 5, "only " + job.completedCheckpoints() + " checkpoints completed");
         List<Path> kept;
         try (Stream<Path> dirs = Files.list(checkpoints)) {
-            kept = dirs.toList();
+            kept = dirs.filter(d -> d.getFileName().toString().startsWith("chk-")).toList();
         }
         assertEquals(3, kept.size(), "older checkpoints are deleted");
         Path latest = checkpoints.resolve("chk-" + job.lastCheckpointId());
@@ -196,6 +196,27 @@ class CheckpointTest {
         assertEquals(1, job.restarts());
         assertEquals(0, job.restoredFromCheckpoint());
         assertEquals(expected, upsert.rows, "starting over from the beginning also ends up right with an upsert sink");
+    }
+
+    @Test
+    void twoRunningJobsCannotShareACheckpointDirectory() throws Exception {
+        StreamEnvironment first = StreamEnvironment.create().setParallelism(2).enableCheckpointing(Duration.ofMillis(100), checkpoints);
+        job(first, events(new HashMap<>()), -1, new UpsertSink(), new CollectSink<>());
+        JobHandle running = first.execute("first");
+
+        StreamEnvironment second = StreamEnvironment.create().setParallelism(2).enableCheckpointing(Duration.ofMillis(100), checkpoints);
+        job(second, events(new HashMap<>()), -1, new UpsertSink(), new CollectSink<>());
+        IllegalStateException e = assertThrows(IllegalStateException.class, () -> second.execute("second"));
+        assertTrue(e.getMessage().contains("in use by another running job"));
+
+        running.cancel();
+        assertTrue(running.await(Duration.ofSeconds(5)));
+        // Once the first job is gone, the directory is free again.
+        StreamEnvironment third = StreamEnvironment.create().setParallelism(2).enableCheckpointing(Duration.ofMillis(100), checkpoints);
+        job(third, events(new HashMap<>()), -1, new UpsertSink(), new CollectSink<>());
+        JobHandle again = third.execute("third");
+        again.cancel();
+        assertTrue(again.await(Duration.ofSeconds(5)));
     }
 
     @Test

@@ -3,6 +3,7 @@ package com.ministream.stream.runtime;
 import com.ministream.stream.WatermarkStrategy;
 import com.ministream.stream.connectors.Source;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -118,10 +119,15 @@ public final class JobRunner {
         long initialId = 0;
         if (config.checkpointing()) {
             CheckpointStorage storage = new CheckpointStorage(config.checkpointDir(), 3);
-            if (config.restoreOnStart() && storage.latestId() > 0) {
-                initialId = storage.latestId();
-                initialState = storage.read(initialId);
-                checkParallelismUnchanged(graph, parallelism, initialState);
+            try {
+                if (config.restoreOnStart() && storage.latestId() > 0) {
+                    initialId = storage.latestId();
+                    initialState = storage.read(initialId);
+                    checkParallelismUnchanged(graph, parallelism, initialState);
+                }
+            } catch (RuntimeException | IOException e) {
+                storage.close(); // the job is not starting, so free the directory
+                throw e;
             }
             coordinator = new CheckpointCoordinator(storage, config.checkpointIntervalMs(), config.checkpointTimeoutMs(), initialId);
         }

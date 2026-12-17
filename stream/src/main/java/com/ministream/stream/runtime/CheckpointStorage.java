@@ -25,18 +25,47 @@ import java.util.stream.Stream;
  * A checkpoint is written into chk-7.inprogress and renamed to chk-7 only once every file is
  * there. The rename is atomic, so a crash halfway through leaves an .inprogress directory that is
  * ignored, and the previous checkpoint is still the latest.
+ *
+ * The directory is locked while a job uses it, so two running jobs cannot write into the same
+ * checkpoints. The operating system drops the lock when the process exits, even after kill -9, so
+ * a restarted job can take it again.
  */
-final class CheckpointStorage {
+final class CheckpointStorage implements java.io.Closeable {
 
     private static final String PREFIX = "chk-";
 
     private final Path dir;
     private final int retained;
+    private final java.nio.channels.FileChannel lockFile;
+    private final java.nio.channels.FileLock lock;
 
     CheckpointStorage(Path dir, int retained) throws IOException {
         this.dir = dir;
         this.retained = retained;
         Files.createDirectories(dir);
+        lockFile = java.nio.channels.FileChannel.open(dir.resolve(".lock"),
+                java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE);
+        java.nio.channels.FileLock taken;
+        try {
+            taken = lockFile.tryLock();
+        } catch (java.nio.channels.OverlappingFileLockException e) {
+            taken = null; // held by another job in this same JVM
+        }
+        if (taken == null) {
+            lockFile.close();
+            throw new IllegalStateException("checkpoint directory " + dir + " is in use by another running job");
+        }
+        lock = taken;
+    }
+
+    /** Releases the directory for the next job. */
+    @Override
+    public void close() throws IOException {
+        try {
+            lock.release();
+        } finally {
+            lockFile.close();
+        }
     }
 
     void write(long id, Map<String, byte[]> states) throws IOException {
