@@ -91,7 +91,11 @@ public final class BrokerServer implements Closeable {
                 Wire.writeFrame(out, broker.handle(request));
             }
         } catch (SocketException e) {
-            // The client hung up or the server is shutting down.
+            // Usually the client hung up or the server is shutting down. Logged in case it is not,
+            // since a reset the client did not ask for is otherwise invisible here.
+            if (running) {
+                LOG.log(System.Logger.Level.INFO, "connection from " + socket.getRemoteSocketAddress() + " ended: " + e);
+            }
         } catch (IOException e) {
             if (running) {
                 LOG.log(System.Logger.Level.WARNING, "closing connection from " + socket.getRemoteSocketAddress(), e);

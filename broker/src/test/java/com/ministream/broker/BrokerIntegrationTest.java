@@ -202,6 +202,39 @@ class BrokerIntegrationTest {
     }
 
     @Test
+    void aConsumerRidesOutABriefConnectionLoss() throws Exception {
+        try (AdminClient admin = new AdminClient(bootstrap)) {
+            admin.createTopic("events", 1);
+        }
+        try (Producer producer = new Producer(bootstrap)) {
+            for (int i = 0; i < 10; i++) producer.send("events", "k", "e" + i);
+            producer.flush();
+        }
+        try (Consumer consumer = new Consumer(bootstrap, Consumer.Config.of(null))) {
+            consumer.subscribe("events");
+            assertEquals(10, pollUntil(consumer, 10, Duration.ofSeconds(5)).size());
+
+            // Drop every connection and bring the server back shortly after. A fetch is safe to
+            // repeat, so the next poll retries on a new connection instead of failing.
+            int port = server.port();
+            server.close();
+            ExecutorService restarter = Executors.newSingleThreadExecutor();
+            restarter.submit(() -> {
+                Thread.sleep(60);
+                server = BrokerServer.start(broker, port);
+                return null;
+            });
+            Thread.sleep(150); // the server is back by now
+            try (Producer late = new Producer(bootstrap)) {
+                late.send("events", "k", "after").get(5, TimeUnit.SECONDS);
+            }
+            List<ConsumerRecord> got = pollUntil(consumer, 1, Duration.ofSeconds(5));
+            assertEquals("after", got.get(0).valueString());
+            restarter.shutdown();
+        }
+    }
+
+    @Test
     void longPollReturnsAsSoonAsDataArrives() throws Exception {
         try (AdminClient admin = new AdminClient(bootstrap)) {
             admin.createTopic("quiet", 1);

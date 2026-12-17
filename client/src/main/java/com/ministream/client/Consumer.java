@@ -88,7 +88,7 @@ public final class Consumer implements Closeable {
             }
         }
         List<Map.Entry<TopicPartition, Long>> targets = new ArrayList<>(positions.entrySet());
-        ByteBuffer r = conn.request(ApiKey.FETCH, Wire.build(o -> {
+        ByteBuffer r = conn.requestWithRetry(ApiKey.FETCH, Wire.build(o -> {
             o.writeInt((int) Math.min(Integer.MAX_VALUE, timeout.toMillis()));
             o.writeInt(config.maxBytes());
             o.writeInt(targets.size());
@@ -148,7 +148,7 @@ public final class Consumer implements Closeable {
     /** The group's committed offset for a partition, or -1 if there is none. */
     public long committed(TopicPartition tp) throws IOException {
         requireGroup();
-        return conn.request(ApiKey.FETCH_OFFSET, Wire.build(o -> {
+        return conn.requestWithRetry(ApiKey.FETCH_OFFSET, Wire.build(o -> {
             Wire.writeString(o, config.groupId());
             Wire.writeString(o, tp.topic());
             o.writeInt(tp.partition());
@@ -162,7 +162,7 @@ public final class Consumer implements Closeable {
             if (e.getValue() == null) {
                 continue;
             }
-            conn.request(ApiKey.COMMIT_OFFSET, Wire.build(o -> {
+            conn.requestWithRetry(ApiKey.COMMIT_OFFSET, Wire.build(o -> {
                 Wire.writeString(o, config.groupId());
                 Wire.writeString(o, e.getKey().topic());
                 o.writeInt(e.getKey().partition());

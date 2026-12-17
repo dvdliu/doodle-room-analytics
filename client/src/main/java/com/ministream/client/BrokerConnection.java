@@ -19,9 +19,10 @@ import java.util.Map;
  * One TCP connection to the broker. Requests are sent one at a time, so it is safe to share a
  * connection across threads, but a long poll fetch will hold it until the fetch returns.
  *
- * If a request fails with a network error, the socket is dropped and the request throws. The
- * next request opens a fresh socket. A failed request is never resent automatically, since the
- * broker may have already applied it, so retrying is left to the caller.
+ * If a request fails with a network error, the socket is dropped and the next request opens a
+ * fresh one. {@link #request} never resends, since the broker may have already applied it, so a
+ * produce is retried by the caller if at all. {@link #requestWithRetry} is for requests that are
+ * safe to send twice, like a fetch, which just reads from the same position again.
  */
 public final class BrokerConnection implements Closeable {
 
@@ -104,9 +105,37 @@ public final class BrokerConnection implements Closeable {
         return response;
     }
 
+    private static final int RETRIES = 3;
+    private static final long FIRST_BACKOFF_MS = 50;
+
+    /**
+     * Sends a request that is safe to repeat, retrying a few times on a network error with a
+     * short backoff and a fresh connection each time. Errors the broker sends back are not
+     * retried, since sending the same request again would get the same answer.
+     */
+    public ByteBuffer requestWithRetry(ApiKey api, byte[] body) throws IOException {
+        long backoff = FIRST_BACKOFF_MS;
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return request(api, body);
+            } catch (IOException e) {
+                if (closed || attempt > RETRIES) {
+                    throw e;
+                }
+                try {
+                    Thread.sleep(backoff);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
+                backoff *= 2;
+            }
+        }
+    }
+
     /** Partition counts by topic. An empty request asks for every topic. */
     public Map<String, Integer> metadata(String... topics) throws IOException {
-        ByteBuffer r = request(ApiKey.METADATA, Wire.build(o -> {
+        ByteBuffer r = requestWithRetry(ApiKey.METADATA, Wire.build(o -> {
             o.writeInt(topics.length);
             for (String t : topics) {
                 Wire.writeString(o, t);
@@ -126,7 +155,7 @@ public final class BrokerConnection implements Closeable {
 
     /** The earliest (which = -2) or latest (which = -1) offset of a partition. */
     public long listOffset(TopicPartition tp, long which) throws IOException {
-        return request(ApiKey.LIST_OFFSETS, Wire.build(o -> {
+        return requestWithRetry(ApiKey.LIST_OFFSETS, Wire.build(o -> {
             Wire.writeString(o, tp.topic());
             o.writeInt(tp.partition());
             o.writeLong(which);
