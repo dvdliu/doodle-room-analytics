@@ -30,7 +30,8 @@ the same way, with its broker depending on its clients module.
 | Broker with segmented logs, offset index, crash recovery, retention, consumer offsets, long poll | done |
 | Java producer, consumer, and admin client | done |
 | HTTP ingest gateway with envelope checks and dead letters | done |
-| Doodle Room event publisher and AI player telemetry | next |
+| Doodle Room event publisher, in the Doodle-Room repo | done |
+| AI player telemetry | next |
 | Stream engine with windows, watermarks, and checkpointing | planned |
 | Analytics jobs and dashboard | planned |
 | Benchmarks against real Kafka and Flink | planned |

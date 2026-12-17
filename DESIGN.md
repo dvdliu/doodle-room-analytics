@@ -100,10 +100,16 @@ whole batch. That can create duplicates, and the cleaning job removes them by ev
 
 #### Doodle Room publisher
 
-Doodle Room gets a small `EventPublisher` that is off unless the `MINISTREAM_INGEST_URL`
-environment variable is set. When it is on, `GameRoom` hands it events and it POSTs them in
-small batches to the gateway, using only `java.net.http`. Doodle Room does not depend on
-mini-stream at all, so it still builds and runs the same way without it.
+Doodle Room has a small `HttpEventPublisher` that is off unless the `MINISTREAM_INGEST_URL`
+environment variable is set. When it is on, `GameRoom` reports events through a
+`GameEventReporter`, and the publisher POSTs them in batches to the gateway, using only
+`java.net.http`. Doodle Room does not depend on mini-stream at all, so it still builds and runs
+the same way without it.
+
+Publishing only adds the event to a bounded in-memory queue, so a game never waits on the
+network. A 5xx or network error retries the same batch with backoff, and if the queue fills up
+during a long outage, new events are dropped and counted. Losing some analytics is better than
+stalling a game.
 
 Doodle Room also learns which players are bots. The AI player adds `"clientType": "bot"` to
 its `CREATE_ROOM` and `JOIN_ROOM` messages. `Player` keeps that flag, and every event about a
@@ -137,18 +143,24 @@ Events from Doodle Room
 
 | Type | Payload | Clean topic |
 | --- | --- | --- |
-| `ROOM_CREATED` | host id, host is bot | game-events |
-| `PLAYER_JOINED` / `PLAYER_LEFT` | player id, is bot, player count | game-events |
-| `GAME_STARTED` | rounds, draw time, categories, player count, bot count | game-events |
-| `TURN_STARTED` | turn id, round, drawer id, drawer is bot | game-events |
-| `WORD_CHOSEN` | turn id, word, category, options offered | game-events |
-| `GUESS` | turn id, player id, is bot, kind (normal, close, correct), seconds left, points | game-events |
-| `TURN_ENDED` | turn id, word, reason, correct count, guesser count | game-events |
-| `GAME_OVER` | final scores with an is bot flag per player | game-events |
-| `STROKE` | turn id, drawer is bot, point count, brush size, clear flag | strokes |
+| Type | Payload | Clean topic |
+| --- | --- | --- |
+| `ROOM_CREATED` | `hostId`, `hostIsBot` | game-events |
+| `PLAYER_JOINED` | `playerId`, `isBot`, `playerCount` | game-events |
+| `PLAYER_LEFT` | `playerId`, `isBot`, `playerCount`, `phase` | game-events |
+| `GAME_STARTED` | `gameId`, `rounds`, `drawSeconds`, `categories`, `customWordCount`, `playerCount`, `botCount` | game-events |
+| `TURN_STARTED` | `gameId`, `turnId`, `round`, `drawerId`, `drawerIsBot` | game-events |
+| `WORD_CHOSEN` | `gameId`, `turnId`, `word`, `category` (easy, medium, hard, custom), `optionsOffered`, `autoPicked`, `drawerIsBot` | game-events |
+| `STROKE` | `gameId`, `turnId`, `drawerIsBot`, `tool` (pen, line, clear), `pointCount`, `brushSize`, `clear` | strokes |
+| `GUESS` | `gameId`, `turnId`, `playerId`, `isBot`, `kind` (normal, close, correct), `secondsLeft`, `points`, `correctOrder` | game-events |
+| `TURN_ENDED` | `gameId`, `turnId`, `word` (null if none was chosen), `reason` (timeout, all_guessed, drawer_left, game_over), `correctCount`, `guesserCount`, `secondsUsed`, `strokeCount`, `drawerIsBot` | game-events |
+| `GAME_OVER` | `gameId`, `roundsPlayed`, `scores` with `playerId`, `isBot`, `score`, and `rank` per player | game-events |
 
-Human guess text is never sent, only its kind, so nothing people type in chat ends up in the
-pipeline. Strokes are summarized per message instead of sending raw coordinates.
+Players appear only as a random id and a bot flag, never by name. Human guess text is never
+sent, only its kind, so nothing people type in chat ends up in the pipeline. The browser sends
+one `DRAW` message per mouse movement, so the publisher counts the points of each stroke and
+sends one `STROKE` when the stroke ends. Each turn gets exactly one `TURN_ENDED`, even when the
+drawer leaves or the game ends in the middle of the turn.
 
 Events from the AI player
 
@@ -232,7 +244,7 @@ is running.
 | # | Milestone | Status |
 | --- | --- | --- |
 | 1 | Broker with segmented log, index, recovery, retention, offsets topic, long poll, TCP protocol, Java client, tests | done |
-| 2 | Event schema, ingest gateway with dead letters, Doodle Room `EventPublisher` and bot flag, AI player telemetry, load generator | in progress, gateway done |
+| 2 | Event schema, ingest gateway with dead letters, Doodle Room `EventPublisher` and bot flag, AI player telemetry, load generator | in progress, gateway and Doodle Room publisher done |
 | 3 | Stream engine core with operators, keyBy, parallelism, backpressure, broker sink, event time, watermarks, windows | |
 | 4 | Keyed state with expiry, interval joins, barrier checkpointing, recovery, upsert sink, crash test | |
 | 5 | Cleaning job, game and AI analytics jobs, SQLite sink, dashboard | |
