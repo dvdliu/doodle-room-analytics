@@ -17,8 +17,8 @@ The platform and the one app built on it live in separate Maven modules. Only
 | --- | --- | --- |
 | [`client`](client) | the wire protocol, plus the producer, consumer, and admin client | nothing but the JDK |
 | [`broker`](broker) | the Kafka-like broker, with storage, request handling, and the TCP server | `client`, for the protocol |
-| `stream` | the Flink-like engine, coming in milestone 3 | `client` |
-| [`doodle-analytics`](doodle-analytics) | the ingest gateway and its event schema, and later the jobs and dashboard | `client`, Gson |
+| [`stream`](stream) | the Flink-like stream engine, with operators, keyBy, watermarks, windows, and broker connectors | `client` |
+| [`doodle-analytics`](doodle-analytics) | the ingest gateway, event schema, load generator, and jobs | `client`, `stream`, Gson |
 
 The broker depends on the client module because that's where the protocol lives. Kafka is split
 the same way, with its broker depending on its clients module.
@@ -33,7 +33,9 @@ the same way, with its broker depending on its clients module.
 | Doodle Room event publisher, in the Doodle-Room repo | done |
 | AI player telemetry, in the doodle-room-ai-player repo | done |
 | Load generator with bad, duplicate, and late events | done |
-| Stream engine with windows, watermarks, and checkpointing | next |
+| Stream engine with parallel operators, backpressure, watermarks, and windows | done |
+| Word stats job, the first job on the engine | done |
+| Checkpointing, keyed state, and joins | next |
 | Analytics jobs and dashboard | planned |
 | Benchmarks against real Kafka and Flink | planned |
 
@@ -170,6 +172,92 @@ with the target rate and lost nothing.
 | 2,000 events/s | 1,999/s | 20,189 | 175 of 175 | 0 | 6 ms / 40 ms |
 | 10,000 events/s | 9,993/s | 100,931 | 988 of 988 | 0 | 4 ms / 15 ms |
 
+## The stream engine
+
+A small dataflow engine with a Flink style API. A job is described first and only runs when it
+is executed.
+
+```java
+StreamEnvironment env = StreamEnvironment.create().setParallelism(4);
+env.fromSource(rawEvents, WatermarkStrategy.<GameEvent>forBoundedOutOfOrderness(Duration.ofSeconds(5))
+                .withTimestampAssigner(GameEvent::eventTime)
+                .withIdleness(Duration.ofSeconds(10)), "raw-events")
+   .filter(e -> e.is("doodle-room", "TURN_ENDED"))
+   .keyBy(e -> e.string("word"))
+   .window(TumblingEventTimeWindows.of(Duration.ofMinutes(1)))
+   .allowedLateness(Duration.ofSeconds(30))
+   .sideOutputLateData(LATE)
+   .aggregate(new WordStats.Aggregate())
+   .sinkTo(wordStatsTopic);
+env.execute("word stats");
+```
+
+That is the real [WordStatsJob](doodle-analytics/src/main/java/com/ministream/jobs/WordStatsJob.java),
+which works out how hard each word is from the turns it was drawn in.
+
+```
+                 ┌─ source 0 ─┐   forward   ┌─ filter 0 ─┐    hash     ┌─ window 0 ─┐
+ raw-events  ──▶ ├─ source 1 ─┤ ──────────▶ ├─ filter 1 ─┤ ──by word──▶ ├─ window 1 ─┤ ──▶ word-stats
+ (4 partitions)  ├─ source 2 ─┤             ├─ filter 2 ─┤             ├─ window 2 ─┤
+                 └─ source 3 ─┘             └─ filter 3 ─┘             └─ window 3 ─┘
+                  watermarks                  each box is a thread with a bounded input queue
+                  per partition
+```
+
+| Part | Where | What it does |
+| --- | --- | --- |
+| API | `DataStream`, `KeyedStream`, `WindowedStream` | map, filter, flatMap, keyBy, rebalance, windows, side outputs, custom operators |
+| Runtime | `runtime/JobRunner`, `OperatorTask`, `SourceTask` | Splits each operator into parallel subtasks, one thread each, wired together with bounded queues |
+| Event time | `WatermarkStrategy`, `runtime/SourceTask` | Watermarks per partition, the minimum across channels, and idleness |
+| Timers | `runtime/TimerService` | Event-time timers that fire in order as the watermark passes them |
+| Windows | `windows/*` | Tumbling, sliding, and session windows with allowed lateness and late data side outputs |
+| Connectors | `connectors/*` | Broker source, in bounded or endless mode, and broker sink, plus in-memory ones for tests |
+
+### Design choices
+
+**Backpressure comes from bounded queues.** Each subtask reads from one queue of fixed size. When
+a slow operator lets its queue fill up, the subtasks writing to it block, and so on back to the
+source, which stops reading from the broker. Memory stays flat no matter how far behind a job
+falls, and the broker simply keeps the backlog. A test checks that a slow sink never lets the
+source run more than 12 records ahead.
+
+**Watermarks are tracked per partition, then as a minimum.** Each topic partition is in order on
+its own, but partitions can be far apart in time, so the source makes a watermark per partition
+and sends the smallest. Every operator subtask does the same across its input channels. Records
+are routed as usual, but watermarks go to every downstream subtask, since each one needs to know
+how far every input has got.
+
+**Quiet partitions are marked idle.** Rooms are spread over partitions by room code, so with few
+games a partition can sit empty. Without idleness, that partition would keep the watermark at its
+last event and no window would ever close. After the idle timeout the partition is left out of
+the minimum, and if a whole subtask goes quiet it tells downstream it is idle.
+
+**Windows keep accumulators, not records.** A window folds each record into an accumulator as it
+arrives, so a window holding a million turns costs one small object. Each window has a timer at
+its end to fire it and one at its end plus the allowed lateness to delete it. A record that lands
+between the two updates the window and fires it again, marked as a late firing. A record after
+that goes to the late data side output, and both are counted in the metrics.
+
+**Operators are single threaded.** One thread runs each subtask and calls its operator, so
+operator state needs no locks. Parallelism comes from more subtasks, not threads inside one.
+
+### What's simplified
+
+- It all runs in one JVM. Flink spreads subtasks over machines and sends records over the
+  network. Here records are passed between threads by reference, so functions must not change
+  their input.
+- There is no operator chaining, so each operator is its own thread even when two could share one.
+- No checkpointing yet, so a failed job starts over. Milestone 4 adds barrier checkpoints.
+- Only event time. There are no processing-time windows.
+
+### A real run
+
+On my laptop, with the broker, gateway, and load generator running locally, the load generator
+sent 60,000 events in 20 seconds with 3% of them held back to arrive late. The word stats job
+then read the whole topic back with 4 subtasks in 0.4 seconds and wrote 144 window results. Run
+live alongside the load generator with events held back up to 45 seconds, it fired 36 windows a
+second time as late turns came in.
+
 ## Running it
 
 You need JDK 17 or newer and Maven 3.6 or newer.
@@ -196,6 +284,14 @@ Or point the load generator at it. Run it with `--help` to see every option.
 ```bash
 java -cp doodle-analytics/target/doodle-analytics.jar com.ministream.loadgen.LoadGenMain \
   --rate 2000 --seconds 30 --rooms 100 --late-fraction 0.05 --seed 1
+```
+
+Then run the word stats job. It prints each window's result and writes it to the `word-stats`
+topic. Leave off `--bounded` to keep it running on live data.
+
+```bash
+java -cp doodle-analytics/target/doodle-analytics.jar com.ministream.jobs.WordStatsJob \
+  --broker localhost:9092 --parallelism 4 --window-seconds 60 --bounded
 ```
 
 Using the client from Java looks like this.
@@ -238,3 +334,11 @@ games are consistent and pass the gateway's checks, that a seed repeats a game e
 easy words really are guessed more than hard ones. One more test runs the generator against a
 real gateway and broker and checks that every good, bad, duplicate, and late event landed where
 it should.
+
+The stream engine tests cover map, filter, and flatMap, keys staying on one subtask, rebalancing,
+backpressure from a slow sink, a failing function failing the job, cancelling, timers, watermarks
+following the slowest partition, idleness, and windows run both by hand and through the whole
+engine. The window tests step the watermark by hand to check firing, late firings, the late data
+side output, session merging, and that window state is freed. The connector tests run jobs
+against a real broker in bounded and endless mode. The word stats test runs the load generator
+through the gateway and checks that the job's per word totals match the topic exactly.

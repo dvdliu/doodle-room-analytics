@@ -45,7 +45,7 @@ are general purpose and never mention games. Everything about Doodle Room lives 
 | --- | --- | --- |
 | `client` | wire protocol, producer, consumer, admin client | the JDK only |
 | `broker` | storage, request handling, TCP server | `client`, which holds the protocol, the same split Kafka uses |
-| `stream` | the stream engine, added in milestone 3 | `client` |
+| `stream` | the stream engine | `client` |
 | `doodle-analytics` | ingest gateway, event schema, cleaning and analytics jobs, dashboard | `client`, `stream`, Gson |
 
 If the broker or the engine ever becomes its own repo, it can move out as one folder.
@@ -188,25 +188,29 @@ whether each one was correct through its own `GUESS` event, and the pipeline joi
 
 ### 3. Stream engine
 
-A small dataflow engine with a Flink style API.
+A small dataflow engine with a Flink style API. The README has the full description.
 
 ```java
-env.source(BrokerSource.of("game-events", eventDecoder))
-   .assignTimestampsAndWatermarks(maxOutOfOrderness(Duration.ofSeconds(5)))
-   .filter(e -> e.type() == GUESS)
-   .keyBy(e -> e.word())
+env.fromSource(rawEvents, WatermarkStrategy.forBoundedOutOfOrderness(Duration.ofSeconds(5))
+        .withTimestampAssigner(GameEvent::eventTime).withIdleness(Duration.ofSeconds(10)), "raw-events")
+   .filter(e -> e.is("doodle-room", "TURN_ENDED"))
+   .keyBy(e -> e.string("word"))
    .window(TumblingEventTimeWindows.of(Duration.ofMinutes(1)))
-   .aggregate(new GuessStats())
-   .sink(SqliteUpsertSink.into("word_stats"));
+   .allowedLateness(Duration.ofSeconds(30))
+   .aggregate(new WordStats.Aggregate())
+   .sinkTo(wordStatsTopic);
 ```
 
-Pieces to build, in order
+Built in milestone 3
 - Job graph of operators connected by bounded queues, with backpressure when a queue fills.
-- Parallelism. `keyBy` hashes the key to pick a downstream subtask.
-- Broker sink, so a job can write to topics as well as read them.
-- Event time, watermarks, and allowed lateness. Late events go to a side output instead of
-  being dropped silently.
-- Tumbling, sliding, and session windows. Session windows fit a Pictionary turn well.
+- Parallelism, with forward, rebalance, and hash exchanges. `keyBy` hashes the key to pick a
+  downstream subtask.
+- Broker source, bounded or endless, and broker sink.
+- Event time with watermarks per partition, the minimum across channels, and idleness.
+- Tumbling, sliding, and session windows with allowed lateness. Late events go to a side output
+  instead of being dropped silently.
+
+Still to build in milestone 4
 - Keyed state that operators can read and write per key, with a time to live so old keys expire.
 - Interval joins between two keyed streams on event time. This is what matches an AI guess
   attempt with the server's verdict on it.
@@ -258,8 +262,8 @@ is running.
 | --- | --- | --- |
 | 1 | Broker with segmented log, index, recovery, retention, offsets topic, long poll, TCP protocol, Java client, tests | done |
 | 2 | Event schema, ingest gateway with dead letters, Doodle Room `EventPublisher` and bot flag, AI player telemetry, load generator | done |
-| 3 | Stream engine core with operators, keyBy, parallelism, backpressure, broker sink, event time, watermarks, windows | next |
-| 4 | Keyed state with expiry, interval joins, barrier checkpointing, recovery, upsert sink, crash test | |
+| 3 | Stream engine core with operators, keyBy, parallelism, backpressure, broker sink, event time, watermarks, windows | done |
+| 4 | Keyed state with expiry, interval joins, barrier checkpointing, recovery, upsert sink, crash test | next |
 | 5 | Cleaning job, game and AI analytics jobs, SQLite sink, dashboard | |
 | 6 | Benchmarks against real Kafka and Flink in docker-compose | |
 | 7 | Website project page, diagram, demo video | |
