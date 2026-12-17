@@ -9,6 +9,13 @@ public interface SinkWriter<T> extends AutoCloseable {
     default void flush() throws Exception {
     }
 
+    /**
+     * Called about every 50 ms of wall clock time, whether records are arriving or not, for
+     * writers that do time based work like committing what is pending.
+     */
+    default void onProcessingTime(long nowMillis) throws Exception {
+    }
+
     @Override
     default void close() throws Exception {
     }

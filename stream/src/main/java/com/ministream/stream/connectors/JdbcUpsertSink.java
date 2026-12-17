@@ -17,8 +17,9 @@ import java.util.function.Function;
  *
  * Writes go into one transaction that is committed when the checkpoint barrier reaches the sink,
  * when the input ends, and at least every commit interval so a live job's results show up
- * without waiting for a checkpoint. If the job fails, the open transaction is rolled back with
- * the failed attempt.
+ * without waiting for a checkpoint. The interval is checked on a timer, not only when a record
+ * arrives, so the last results before the input goes quiet are committed too. If the job fails,
+ * the open transaction is rolled back with the failed attempt.
  *
  * Only java.sql is used here, so the engine has no database dependency. The application adds the
  * JDBC driver it needs. The upsert syntax works on SQLite and PostgreSQL.
@@ -63,14 +64,16 @@ public final class JdbcUpsertSink<T> implements Sink<T> {
         StringBuilder sql = new StringBuilder("INSERT INTO ").append(table).append(" (")
                 .append(String.join(", ", columns)).append(") VALUES (")
                 .append(String.join(", ", java.util.Collections.nCopies(columns.size(), "?")))
-                .append(") ON CONFLICT (").append(String.join(", ", keyColumns)).append(") DO UPDATE SET ");
+                .append(") ON CONFLICT (").append(String.join(", ", keyColumns)).append(")");
         List<String> updates = new ArrayList<>();
         for (String c : columns) {
             if (!keyColumns.contains(c)) {
                 updates.add(c + " = excluded." + c);
             }
         }
-        return sql.append(String.join(", ", updates)).toString();
+        // With only key columns there is nothing to update, and the row already being there is enough.
+        return updates.isEmpty() ? sql.append(" DO NOTHING").toString()
+                : sql.append(" DO UPDATE SET ").append(String.join(", ", updates)).toString();
     }
 
     @Override
@@ -100,6 +103,14 @@ public final class JdbcUpsertSink<T> implements Sink<T> {
                 upsert.addBatch();
                 pending++;
                 if (System.currentTimeMillis() - lastCommit >= commitIntervalMs) {
+                    flush();
+                }
+            }
+
+            /** Commits what is pending once the interval has passed, even if no more records come. */
+            @Override
+            public void onProcessingTime(long nowMillis) throws SQLException {
+                if (pending > 0 && nowMillis - lastCommit >= commitIntervalMs) {
                     flush();
                 }
             }

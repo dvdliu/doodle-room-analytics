@@ -70,6 +70,11 @@ public final class Operators {
             }
 
             @Override
+            public void onProcessingTime(long nowMillis) throws Exception {
+                writer.onProcessingTime(nowMillis);
+            }
+
+            @Override
             public void endInput() throws Exception {
                 writer.flush();
             }
