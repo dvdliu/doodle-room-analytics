@@ -31,7 +31,8 @@ the same way, with its broker depending on its clients module.
 | Java producer, consumer, and admin client | done |
 | HTTP ingest gateway with envelope checks and dead letters | done |
 | Doodle Room event publisher, in the Doodle-Room repo | done |
-| AI player telemetry | next |
+| AI player telemetry, in the doodle-room-ai-player repo | done |
+| Load generator | next |
 | Stream engine with windows, watermarks, and checkpointing | planned |
 | Analytics jobs and dashboard | planned |
 | Benchmarks against real Kafka and Flink | planned |

@@ -117,9 +117,19 @@ player carries it, so any metric can be split into AI and human.
 
 #### AI player telemetry
 
-The Python bot gets a matching publisher, also off unless `MINISTREAM_INGEST_URL` is set. It
-reports what only the bot knows, such as how long Claude took, how many tokens it used, and how
-much of the drawing it saw before each guess.
+The Python bot has a matching publisher, also off unless `MINISTREAM_INGEST_URL` or
+`--ingest-url` is set. It reports what only the bot knows, such as how long Claude took, how many
+tokens it used, and how much of the drawing it saw before each guess. It uses only the standard
+library and behaves like the Java publisher, with a bounded queue, batches, and retries.
+
+Doodle Room sends `gameId` with `GAME_STARTED` and `turnId` with `TURN_START` to every player.
+The bot copies both onto its own events, along with its player id, so its events and the
+server's events can be joined on the same keys.
+
+Events from the two sources arrive out of order. In a test game, the bot's last guess attempt
+reached the broker after the server's `TURN_ENDED` for that turn, since each source batches on
+its own timer. Joins therefore have to go by event time with some allowed lateness, not by
+arrival order.
 
 ### Event schema
 
@@ -166,10 +176,12 @@ Events from the AI player
 
 | Type | Payload | Clean topic |
 | --- | --- | --- |
-| `AI_GUESS_ATTEMPT` | turn id, attempt number, guess text, strokes on canvas, letters revealed, latency ms, input and output tokens, mode (claude or offline) | ai-events |
-| `AI_SKETCH_PLANNED` | turn id, word, stroke count, point count, planning latency ms, tokens, used fallback | ai-events |
-| `AI_SKETCH_DRAWN` | turn id, strokes sent, seconds used, fraction of draw time used | ai-events |
-| `AI_ERROR` | turn id, stage (guess or plan), error kind | ai-events |
+| `AI_GUESS_ATTEMPT` | `attemptNumber`, `guess`, `sent`, `passed`, `repeated`, `strokesOnCanvas`, `pointsOnCanvas`, `lettersRevealed`, `letterCount`, `secondsLeft`, `latencyMs`, `inputTokens`, `outputTokens` | ai-events |
+| `AI_SKETCH_PLANNED` | `word`, `strokeCount`, `pointCount`, `latencyMs`, `inputTokens`, `outputTokens`, `usedFallback` | ai-events |
+| `AI_SKETCH_DRAWN` | `word`, `completed`, `strokesPlanned`, `strokesSent`, `pointsSent`, `planWaitMs`, `secondsUsed`, `fractionOfDrawTime` | ai-events |
+| `AI_ERROR` | `stage` (guess, plan, draw), `errorKind` | ai-events |
+
+Every AI event also has `gameId`, `turnId`, `playerId`, `mode` (claude or offline), and `model`.
 
 The bot's guesses are not human chat, so their text is included. The server later reports
 whether each one was correct through its own `GUESS` event, and the pipeline joins the two.
@@ -244,7 +256,7 @@ is running.
 | # | Milestone | Status |
 | --- | --- | --- |
 | 1 | Broker with segmented log, index, recovery, retention, offsets topic, long poll, TCP protocol, Java client, tests | done |
-| 2 | Event schema, ingest gateway with dead letters, Doodle Room `EventPublisher` and bot flag, AI player telemetry, load generator | in progress, gateway and Doodle Room publisher done |
+| 2 | Event schema, ingest gateway with dead letters, Doodle Room `EventPublisher` and bot flag, AI player telemetry, load generator | in progress, only the load generator left |
 | 3 | Stream engine core with operators, keyBy, parallelism, backpressure, broker sink, event time, watermarks, windows | |
 | 4 | Keyed state with expiry, interval joins, barrier checkpointing, recovery, upsert sink, crash test | |
 | 5 | Cleaning job, game and AI analytics jobs, SQLite sink, dashboard | |
