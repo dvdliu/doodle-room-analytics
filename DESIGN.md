@@ -5,10 +5,15 @@ This is the plan for the whole project. Milestone 1 is built. The rest is the ro
 ## Goal
 
 Build a streaming ETL pipeline from scratch in Java, with a log broker modeled on Kafka and a
-stream processor modeled on Flink. Then point it at real data. That data is the live game
-events from [Doodle Room](https://github.com/dvdliu/Doodle-Room) Pictionary games. The output is
-a dashboard of game analytics, such as which words are hardest, how fast people guess, and how
-many rooms are active right now.
+stream processor modeled on Flink. Then point it at real data. That data comes from two places.
+
+- Live game events from [Doodle Room](https://github.com/dvdliu/Doodle-Room) Pictionary games.
+- Telemetry from the [Doodle Room AI Player](https://github.com/dvdliu/doodle-room-ai-player),
+  the bot that plays Pictionary with Claude.
+
+The output is a dashboard of game analytics, such as which words are hardest, how fast people
+guess, and how many rooms are active right now. It also compares the AI player with humans, for
+example how many strokes it needs before it guesses right and what each correct guess costs.
 
 Last, run the same pipeline on real Kafka and real Flink and compare the numbers. That shows the
 from-scratch parts are honest and also that I can use the real tools.
@@ -16,14 +21,18 @@ from-scratch parts are honest and also that I can use the real tools.
 ## Architecture
 
 ```
- Doodle Room            ingest gateway          mini-stream broker            stream jobs               sink + dashboard
- (PictionaryServer)     (HTTP, validates)       (Kafka-like log)              (Flink-like engine)
-┌──────────────┐  POST  ┌──────────────┐ produce ┌────────────────────┐ fetch ┌──────────────────┐ upsert ┌─────────────┐
-│ GameRoom     │──────▶│ schema check │───────▶│ game-events  (x4)  │─────▶│ word difficulty  │──────▶│ SQLite      │
-│ EventPublisher│ batch │ enrich       │        │ strokes      (x4)  │      │ guess latency    │       │ HTTP API    │
-└──────────────┘       │ dead letters │───┐    │ dead-letters (x1)  │      │ active rooms     │       │ dashboard   │
-                       └──────────────┘   └──▶│ __consumer_offsets │      │ (checkpointed)   │       └─────────────┘
-                                               └────────────────────┘      └──────────────────┘
+ sources                 ingest gateway        broker                     stream jobs                    sink + dashboard
+
+┌──────────────────┐                        ┌──────────────────┐       ┌───────────────────┐
+│ Doodle Room      │  POST  ┌───────────┐   │ raw-events  (x4) │──────▶│ cleaning job      │
+│ EventPublisher   │──────▶│ envelope  │──▶│                  │       │ dedupe, normalize,│
+└──────────────────┘ batch  │ check     │   │                  │◀──────│ split by source   │
+┌──────────────────┐        │           │   │ game-events (x4) │       └───────────────────┘
+│ AI player        │──────▶│ produce   │   │ strokes     (x4) │       ┌───────────────────┐ upsert ┌───────────┐
+│ telemetry        │  POST  └─────┬─────┘   │ ai-events   (x4) │──────▶│ analytics jobs    │──────▶│ SQLite    │
+└──────────────────┘              │         │ dead-letters(x1) │       │ (checkpointed)    │       │ HTTP API  │
+                                  └────────▶│ __consumer_offsets│      └───────────────────┘       │ dashboard │
+                                  malformed └──────────────────┘                                   └───────────┘
 ```
 
 ## Components
@@ -52,18 +61,40 @@ Kept out on purpose for now, and listed under later work
 
 ### 2. Ingestion
 
-Doodle Room gets a small `EventPublisher` that is off unless the `MINISTREAM_INGEST_URL`
-environment variable is set. When it is on, `GameRoom` hands it events and it POSTs them in
-small batches to the ingest gateway, using only `java.net.http`. Doodle Room does not depend on
-mini-stream at all, so it still builds and runs the same way without it.
+The ingest gateway is the front door to the pipeline. It is not a stream processor. It is
+closer to Kafka's REST proxy or an event collector, and it is stateless on purpose. All real
+transformation happens later in the stream engine, so the gateway only has to be fast and
+reliable.
 
-The ingest gateway is part of this repo. It checks each event against the schema, adds an
-ingest timestamp, and produces it to the right topic keyed by room code. Events that fail
-validation go to `dead-letters` with the reason attached, so bad data is kept for inspection
-instead of being dropped.
+For each batch it receives, the gateway does three things.
+- Checks each event's envelope. It needs a known `source`, a `type`, a room code, an event id,
+  and a sane event time.
+- Sends events that fail that check to `dead-letters` with the reason attached, so bad data is
+  kept for inspection instead of being dropped.
+- Adds an ingest timestamp and produces everything else to `raw-events`, keyed by room code.
 
 Keying by room code means every event for a room lands in the same partition in order. That is
 what lets the stream jobs reason about a turn as a sequence.
+
+The gateway answers once the broker has the batch. If a request fails, the sender retries the
+whole batch. That can create duplicates, and the cleaning job removes them by event id.
+
+#### Doodle Room publisher
+
+Doodle Room gets a small `EventPublisher` that is off unless the `MINISTREAM_INGEST_URL`
+environment variable is set. When it is on, `GameRoom` hands it events and it POSTs them in
+small batches to the gateway, using only `java.net.http`. Doodle Room does not depend on
+mini-stream at all, so it still builds and runs the same way without it.
+
+Doodle Room also learns which players are bots. The AI player adds `"clientType": "bot"` to
+its `CREATE_ROOM` and `JOIN_ROOM` messages. `Player` keeps that flag, and every event about a
+player carries it, so any metric can be split into AI and human.
+
+#### AI player telemetry
+
+The Python bot gets a matching publisher, also off unless `MINISTREAM_INGEST_URL` is set. It
+reports what only the bot knows, such as how long Claude took, how many tokens it used, and how
+much of the drawing it saw before each guess.
 
 ### Event schema
 
@@ -72,6 +103,7 @@ All events share an envelope.
 ```json
 {
   "eventId": "8f0c1c3e-...",
+  "source": "doodle-room",
   "type": "GUESS",
   "roomCode": "K3QX",
   "eventTime": 1765990000123,
@@ -79,22 +111,37 @@ All events share an envelope.
 }
 ```
 
-| Type | Payload | Topic |
+`source` is `doodle-room` or `ai-player`. `eventId` lets the pipeline drop duplicates after a
+retry.
+
+Events from Doodle Room
+
+| Type | Payload | Clean topic |
 | --- | --- | --- |
-| `ROOM_CREATED` | host id | game-events |
-| `PLAYER_JOINED` / `PLAYER_LEFT` | player id, player count | game-events |
-| `GAME_STARTED` | rounds, draw time, categories, player count | game-events |
-| `TURN_STARTED` | turn id, round, drawer id | game-events |
+| `ROOM_CREATED` | host id, host is bot | game-events |
+| `PLAYER_JOINED` / `PLAYER_LEFT` | player id, is bot, player count | game-events |
+| `GAME_STARTED` | rounds, draw time, categories, player count, bot count | game-events |
+| `TURN_STARTED` | turn id, round, drawer id, drawer is bot | game-events |
 | `WORD_CHOSEN` | turn id, word, category, options offered | game-events |
-| `GUESS` | turn id, player id, kind (normal, close, correct), seconds left, points | game-events |
+| `GUESS` | turn id, player id, is bot, kind (normal, close, correct), seconds left, points | game-events |
 | `TURN_ENDED` | turn id, word, reason, correct count, guesser count | game-events |
-| `GAME_OVER` | final scores | game-events |
-| `STROKE` | turn id, point count, brush size, clear flag | strokes |
+| `GAME_OVER` | final scores with an is bot flag per player | game-events |
+| `STROKE` | turn id, drawer is bot, point count, brush size, clear flag | strokes |
 
-Guess text is never sent, only its kind, so nothing people type in chat ends up in the pipeline.
-Strokes are summarized per message instead of sending raw coordinates.
+Human guess text is never sent, only its kind, so nothing people type in chat ends up in the
+pipeline. Strokes are summarized per message instead of sending raw coordinates.
 
-`eventId` lets the sink drop duplicates, which matters once the publisher retries.
+Events from the AI player
+
+| Type | Payload | Clean topic |
+| --- | --- | --- |
+| `AI_GUESS_ATTEMPT` | turn id, attempt number, guess text, strokes on canvas, letters revealed, latency ms, input and output tokens, mode (claude or offline) | ai-events |
+| `AI_SKETCH_PLANNED` | turn id, word, stroke count, point count, planning latency ms, tokens, used fallback | ai-events |
+| `AI_SKETCH_DRAWN` | turn id, strokes sent, seconds used, fraction of draw time used | ai-events |
+| `AI_ERROR` | turn id, stage (guess or plan), error kind | ai-events |
+
+The bot's guesses are not human chat, so their text is included. The server later reports
+whether each one was correct through its own `GUESS` event, and the pipeline joins the two.
 
 ### 3. Stream engine
 
@@ -113,35 +160,48 @@ env.source(BrokerSource.of("game-events", eventDecoder))
 Pieces to build, in order
 - Job graph of operators connected by bounded queues, with backpressure when a queue fills.
 - Parallelism. `keyBy` hashes the key to pick a downstream subtask.
+- Broker sink, so a job can write to topics as well as read them.
 - Event time, watermarks, and allowed lateness. Late events go to a side output instead of
   being dropped silently.
 - Tumbling, sliding, and session windows. Session windows fit a Pictionary turn well.
-- Keyed state that operators can read and write per key.
+- Keyed state that operators can read and write per key, with a time to live so old keys expire.
+- Interval joins between two keyed streams on event time. This is what matches an AI guess
+  attempt with the server's verdict on it.
 - Checkpointing with barriers that flow through the graph, the Chandy-Lamport idea Flink uses.
   A checkpoint saves operator state and the source offsets together. On restart the job loads
   the last checkpoint and rewinds the sources to those offsets.
-- Exactly-once output. The sink upserts by a deterministic key, such as window plus word, so
-  replaying after a crash rewrites the same rows instead of double counting.
+- Exactly-once output. The SQLite sink upserts by a deterministic key, such as window plus word,
+  so replaying after a crash rewrites the same rows instead of double counting. The broker sink
+  is at least once, and the jobs that read its topics tolerate duplicates by event id.
 
 ### 4. Jobs
 
-| Job | What it computes | Window |
+The first job is the transform step of the ETL. The rest are analytics on its output.
+
+| Job | What it computes | Windowing and state |
 | --- | --- | --- |
+| Cleaning | Drops duplicate event ids, normalizes words and room codes, fills derived fields like turn id where missing, and routes each event to `game-events`, `strokes`, or `ai-events` | keyed state of seen event ids per room, expiring after 10 minutes |
 | Word difficulty | per word, rate of correct guesses, close guesses, and average time to first correct guess | tumbling, 1 minute, plus all time totals |
 | Turn summary | per turn, joins `TURN_STARTED`, `WORD_CHOSEN`, guesses, and `TURN_ENDED` into one row | session per turn id |
-| Active rooms | rooms and players with any event in the last 5 minutes | sliding, 5 minutes every 30 seconds |
+| Active rooms | rooms and players with any event in the last 5 minutes, split into humans and bots | sliding, 5 minutes every 30 seconds |
 | Drawing effort | strokes per turn compared with whether the word got guessed | session per turn id |
+| AI vs human | correct guess rate, time to guess, and final placement for bots and humans | tumbling, 1 hour, plus all time totals |
+| AI guess quality | joins each `AI_GUESS_ATTEMPT` with the server's `GUESS` verdict. Gives attempts and strokes needed per correct guess, and the words the AI misses that humans get | interval join on turn id within the turn, then per word totals |
+| AI cost and latency | p50 and p95 Claude latency, tokens per guess, cost per correct guess, and how often sketch planning falls back | tumbling, 1 hour |
+| AI as drawer | how often humans guess the AI's drawings compared with human drawings, against stroke count | session per turn id |
 
 ### 5. Sink and dashboard
 
 Jobs write to SQLite through the upsert sink. A small HTTP server reads it and serves a JSON API
-and one dashboard page. The website project page links to the dashboard and shows a static
-snapshot so it still works when nothing is running.
+and one dashboard page. The dashboard has a game panel and an AI player panel. The website
+project page links to the dashboard and shows a static snapshot, so it still works when nothing
+is running.
 
 ### 6. Load and benchmarks
 
-- A load generator that plays fake games and produces events at a chosen rate. The Doodle Room AI
-  player can also be pointed at a real server to make real games.
+- A load generator that plays fake games, including fake bot telemetry, and produces events at
+  a chosen rate. The real AI player can also be pointed at a Doodle Room server to make real
+  games, for example several bots playing each other.
 - A benchmark for broker throughput and end to end latency at different batch sizes.
 - A `docker-compose.yml` that runs real Kafka and real Flink. The same events and the same word
   difficulty job run on both stacks, and the benchmark prints the two side by side.
@@ -153,12 +213,16 @@ snapshot so it still works when nothing is running.
 | # | Milestone | Status |
 | --- | --- | --- |
 | 1 | Broker with segmented log, index, recovery, retention, offsets topic, long poll, TCP protocol, Java client, tests | done |
-| 2 | Event schema, Doodle Room `EventPublisher`, ingest gateway with dead letters, load generator | next |
-| 3 | Stream engine core with operators, keyBy, parallelism, backpressure, event time, watermarks, windows | |
-| 4 | Keyed state, barrier checkpointing, recovery, upsert sink, crash test | |
-| 5 | Analytics jobs, SQLite sink, dashboard | |
+| 2 | Event schema, ingest gateway with dead letters, Doodle Room `EventPublisher` and bot flag, AI player telemetry, load generator | next |
+| 3 | Stream engine core with operators, keyBy, parallelism, backpressure, broker sink, event time, watermarks, windows | |
+| 4 | Keyed state with expiry, interval joins, barrier checkpointing, recovery, upsert sink, crash test | |
+| 5 | Cleaning job, game and AI analytics jobs, SQLite sink, dashboard | |
 | 6 | Benchmarks against real Kafka and Flink in docker-compose | |
 | 7 | Website project page, diagram, demo video | |
+
+Milestone 2 touches three repos. The gateway and load generator live here. The publisher and
+bot flag go in Doodle Room, and the telemetry goes in the AI player. Each change there stays off
+unless the ingest URL is set.
 
 Later work if there is time
 - Consumer groups with rebalancing when consumers join or leave.
