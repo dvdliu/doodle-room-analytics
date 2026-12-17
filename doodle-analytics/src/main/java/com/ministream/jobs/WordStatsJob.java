@@ -12,6 +12,7 @@ import com.ministream.stream.runtime.JobHandle;
 import com.ministream.stream.windows.TumblingEventTimeWindows;
 
 import java.time.Duration;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * How hard each word is. For every word and every window of event time, counts the turns it was
@@ -83,8 +84,23 @@ public final class WordStatsJob {
                 .sinkTo(new PrintSink<>("late")).setParallelism(1);
 
         JobHandle job = env.execute("word stats");
-        Runtime.getRuntime().addShutdownHook(new Thread(job::cancel));
+        // Ctrl+C stops the job. Whichever of the hook and main gets there first prints the metrics once.
+        AtomicBoolean printed = new AtomicBoolean();
+        Runnable printMetrics = () -> {
+            if (printed.compareAndSet(false, true)) {
+                job.metrics().forEach(System.err::println);
+            }
+        };
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            job.cancel();
+            try {
+                job.await(Duration.ofSeconds(3));
+            } catch (Exception e) {
+                System.err.println("job stopped with an error: " + e);
+            }
+            printMetrics.run();
+        }));
         job.await(Duration.ofDays(365));
-        job.metrics().forEach(m -> System.err.println(m));
+        printMetrics.run();
     }
 }
