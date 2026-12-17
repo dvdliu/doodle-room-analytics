@@ -15,8 +15,13 @@
         <junit.version>5.10.2</junit.version>
     </properties>
 
-    <!-- The broker and client have no runtime dependencies. JUnit is only used by the tests. -->
+    <!-- The broker and client use only the JDK. Gson is for the ingest gateway's JSON. -->
     <dependencies>
+        <dependency>
+            <groupId>com.google.code.gson</groupId>
+            <artifactId>gson</artifactId>
+            <version>2.10.1</version>
+        </dependency>
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>
