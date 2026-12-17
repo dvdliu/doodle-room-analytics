@@ -1,0 +1,394 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Doodle Room analytics</title>
+<style>
+  :root {
+    color-scheme: light;
+    --surface-0: #f6f6f4;
+    --surface-1: #ffffff;
+    --text-primary: #191919;
+    --text-secondary: #666666;
+    --grid: #e6e6e6;
+    --axis: #c4c4c4;
+    --series-ai: #257de0;      /* categorical slot 1 */
+    --series-human: #f47230;   /* categorical slot 2 */
+    --series-all: #5f6670;     /* neutral, for charts about every player, so blue keeps meaning AI */
+    --border: #e4e4e0;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:where(:not([data-theme="light"])) {
+      color-scheme: dark;
+      --surface-0: #111111;
+      --surface-1: #191919;
+      --text-primary: #efefef;
+      --text-secondary: #9c9c9c;
+      --grid: #2c2c2c;
+      --axis: #4a4a4a;
+      --series-ai: #338ced;
+      --series-human: #e76624;
+      --series-all: #a3a9b1;
+      --border: #2a2a2a;
+    }
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --surface-0: #111111;
+    --surface-1: #191919;
+    --text-primary: #efefef;
+    --text-secondary: #9c9c9c;
+    --grid: #2c2c2c;
+    --axis: #4a4a4a;
+    --series-ai: #338ced;
+    --series-human: #e76624;
+    --series-all: #a3a9b1;
+    --border: #2a2a2a;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--surface-0); color: var(--text-primary);
+    font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  main { max-width: 1120px; margin: 0 auto; padding: 24px 16px 48px; }
+  header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 20px; }
+  h1 { font-size: 22px; margin: 0; }
+  h2 { font-size: 15px; margin: 0; }
+  .sub { color: var(--text-secondary); font-size: 13px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .tile, .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; }
+  .tile { padding: 14px 16px; }
+  .tile .label { color: var(--text-secondary); font-size: 12px; }
+  .tile .value { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; margin-top: 2px; }
+  .tile .note { color: var(--text-secondary); font-size: 12px; }
+  .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; margin-bottom: 16px; }
+  .card { padding: 16px; position: relative; min-width: 0; }
+  .card-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 10px; }
+  .card-head .sub { margin-top: 2px; }
+  button.toggle {
+    font: inherit; font-size: 12px; color: var(--text-secondary); background: none;
+    border: 1px solid var(--border); border-radius: 6px; padding: 2px 8px; cursor: pointer;
+  }
+  button.toggle:hover { color: var(--text-primary); }
+  .legend { display: flex; gap: 16px; font-size: 12px; color: var(--text-secondary); margin: -4px 0 12px; }
+  .legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; background: var(--c); }
+  svg { display: block; width: 100%; height: auto; overflow: visible; }
+  svg text { fill: var(--text-secondary); font-size: 11px; }
+  svg text.value { fill: var(--text-primary); font-variant-numeric: tabular-nums; }
+  svg text.name { fill: var(--text-primary); }
+  .gridline { stroke: var(--grid); stroke-width: 1; }
+  .axisline { stroke: var(--axis); stroke-width: 1; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 13px; }
+  th, td { text-align: right; padding: 6px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--text-secondary); font-weight: 500; }
+  .tip {
+    position: absolute; pointer-events: none; background: var(--surface-1); color: var(--text-primary);
+    border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font-size: 12px;
+    box-shadow: 0 2px 8px rgba(0,0,0,.12); white-space: nowrap; display: none; z-index: 2;
+  }
+  .table, #misses { overflow-x: auto; }
+  .waiting { padding: 40px 16px; text-align: center; color: var(--text-secondary); }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>Doodle Room analytics</h1>
+      <div class="sub">Live results from the mini-stream pipeline, refreshed every 5 seconds</div>
+    </div>
+    <div class="sub" id="updated">Loading</div>
+  </header>
+
+  <div id="waiting" class="card waiting hidden"></div>
+
+  <div id="content" class="hidden">
+    <section class="tiles" id="tiles"></section>
+
+    <div class="card" style="margin-bottom:16px" data-chart="activity">
+      <div class="card-head">
+        <div><h2>Active rooms</h2><div class="sub">Rooms with any event in each rolling window</div></div>
+        <button class="toggle">Table</button>
+      </div>
+      <div class="chart"></div><div class="table hidden"></div>
+    </div>
+
+    <div class="legend" id="legend">
+      <span style="--c: var(--series-ai)">AI players</span>
+      <span style="--c: var(--series-human)">Human players</span>
+    </div>
+    <div class="grid2">
+      <div class="card" data-chart="guessing">
+        <div class="card-head">
+          <div><h2>Guesses that were right</h2><div class="sub">Share of each player type's guesses</div></div>
+          <button class="toggle">Table</button>
+        </div>
+        <div class="chart"></div><div class="table hidden"></div>
+      </div>
+      <div class="card" data-chart="drawing">
+        <div class="card-head">
+          <div><h2>Drawings that got guessed</h2><div class="sub">Share of guessers who got the drawer's word</div></div>
+          <button class="toggle">Table</button>
+        </div>
+        <div class="chart"></div><div class="table hidden"></div>
+      </div>
+    </div>
+
+    <div class="grid2">
+      <div class="card" data-chart="hardest">
+        <div class="card-head">
+          <div><h2>Hardest words</h2><div class="sub" id="hardest-sub">Lowest share of guessers who got it</div></div>
+          <button class="toggle">Table</button>
+        </div>
+        <div class="chart"></div><div class="table hidden"></div>
+      </div>
+      <div class="card" data-chart="easiest">
+        <div class="card-head">
+          <div><h2>Easiest words</h2><div class="sub" id="easiest-sub">Highest share of guessers who got it</div></div>
+          <button class="toggle">Table</button>
+        </div>
+        <div class="chart"></div><div class="table hidden"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <div><h2>Words the AI misses most</h2><div class="sub">Where the AI's guesses fall furthest below all players'</div></div>
+      </div>
+      <div id="misses"></div>
+    </div>
+  </div>
+</main>
+<div class="tip" id="tip"></div>
+
+<script>
+// ?theme=dark or ?theme=light overrides the system setting.
+const themeParam = new URLSearchParams(location.search).get("theme");
+if (themeParam === "dark" || themeParam === "light") document.documentElement.dataset.theme = themeParam;
+
+const NS = "http://www.w3.org/2000/svg";
+const tip = document.getElementById("tip");
+const pct = v => (v * 100).toFixed(v >= 0.995 || v === 0 ? 0 : 1) + "%";
+const num = v => Math.round(v).toLocaleString();
+const time = ms => new Date(ms).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"});
+
+function el(tag, attrs = {}, parent) {
+  const e = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+function text(parent, x, y, s, cls, anchor = "start") {
+  const t = el("text", {x, y, "text-anchor": anchor, class: cls || ""}, parent);
+  t.textContent = s;
+  return t;
+}
+function showTip(evt, lines) {
+  tip.replaceChildren(...lines.map(l => { const d = document.createElement("div"); d.textContent = l; return d; }));
+  tip.style.display = "block";
+  const pad = 12;
+  let x = evt.pageX + pad, y = evt.pageY + pad;
+  if (x + tip.offsetWidth > window.scrollX + window.innerWidth - 8) x = evt.pageX - tip.offsetWidth - pad;
+  tip.style.left = x + "px";
+  tip.style.top = y + "px";
+}
+function hideTip() { tip.style.display = "none"; }
+
+function table(container, headers, rows) {
+  const t = document.createElement("table");
+  const head = t.createTHead().insertRow();
+  headers.forEach(h => { const th = document.createElement("th"); th.textContent = h; head.appendChild(th); });
+  const body = t.createTBody();
+  rows.forEach(r => { const tr = body.insertRow(); r.forEach(c => { tr.insertCell().textContent = c; }); });
+  container.replaceChildren(t);
+}
+
+/** A bar with its data end rounded 4px and its baseline end square, so it reads as anchored. */
+function bar(svg, x, y, w, h, color) {
+  const r = Math.min(4, w, h / 2);
+  if (w <= 0) return;
+  el("path", {
+    d: `M${x},${y} H${x + w - r} Q${x + w},${y} ${x + w},${y + r} V${y + h - r} Q${x + w},${y + h} ${x + w - r},${y + h} H${x} Z`,
+    fill: color
+  }, svg);
+}
+
+/** Horizontal bars, one row per item, sharing one 0 to 100% axis. */
+function barChart(container, items, opts) {
+  // Drawn at the container's real width, so text stays 11px on a phone instead of shrinking.
+  const W = Math.max(260, container.clientWidth || 480);
+  const labelW = Math.min(opts.labelW || 110, W * 0.32), valueW = 48, rowH = opts.rowH || 26, barH = opts.barH || 12;
+  const plotW = W - labelW - valueW;
+  const H = items.length * rowH + 22;
+  const svg = el("svg", {viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": opts.label});
+  for (const t of [0, 0.5, 1]) {
+    const gx = labelW + t * plotW;
+    el("line", {x1: gx, x2: gx, y1: 0, y2: H - 18, class: "gridline"}, svg);
+    text(svg, gx, H - 4, Math.round(t * 100) + "%", "", "middle");
+  }
+  el("line", {x1: labelW, x2: labelW, y1: 0, y2: H - 18, class: "axisline"}, svg);
+  items.forEach((it, i) => {
+    const y = i * rowH + (rowH - barH) / 2;
+    text(svg, labelW - 8, y + barH - 2, it.name, "name", "end");
+    bar(svg, labelW, y, Math.max(1, it.value * plotW), barH, it.color);
+    text(svg, labelW + it.value * plotW + 6, y + barH - 2, pct(it.value), "value");
+    const hit = el("rect", {x: 0, y: i * rowH, width: W, height: rowH, fill: "transparent"}, svg);
+    hit.addEventListener("mousemove", e => showTip(e, it.tip));
+    hit.addEventListener("mouseleave", hideTip);
+  });
+  container.replaceChildren(svg);
+}
+
+/** One line over time with a hover crosshair. */
+function lineChart(container, points) {
+  const W = Math.max(260, container.clientWidth || 960), H = 220, left = 40, right = 12, top = 12, bottom = 26;
+  const svg = el("svg", {viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Active rooms over time"});
+  if (points.length === 0) { container.replaceChildren(svg); return; }
+  const maxY = Math.max(1, ...points.map(p => p.y));
+  const step = Math.pow(10, Math.floor(Math.log10(maxY)));
+  const niceMax = Math.ceil(maxY / step) * step;
+  const x0 = points[0].x, x1 = points[points.length - 1].x;
+  const sx = x => left + (x1 === x0 ? (W - left - right) / 2 : (x - x0) / (x1 - x0) * (W - left - right));
+  const sy = y => top + (1 - y / niceMax) * (H - top - bottom);
+  for (let t = 0; t <= 4; t++) {
+    const v = niceMax * t / 4, gy = sy(v);
+    el("line", {x1: left, x2: W - right, y1: gy, y2: gy, class: t === 0 ? "axisline" : "gridline"}, svg);
+    text(svg, left - 6, gy + 4, num(v), "", "end");
+  }
+  const ticks = Math.min(W < 600 ? 3 : 6, points.length);
+  for (let t = 0; t < ticks; t++) {
+    const p = points[Math.round(t * (points.length - 1) / Math.max(1, ticks - 1))];
+    const anchor = ticks > 1 && t === 0 ? "start" : ticks > 1 && t === ticks - 1 ? "end" : "middle";
+    text(svg, sx(p.x), H - 6, time(p.x), "", anchor);
+  }
+  el("path", {
+    d: points.map((p, i) => (i ? "L" : "M") + sx(p.x).toFixed(1) + "," + sy(p.y).toFixed(1)).join(" "),
+    fill: "none", stroke: "var(--series-all)", "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round"
+  }, svg);
+  const cross = el("line", {y1: top, y2: H - bottom, class: "axisline", visibility: "hidden"}, svg);
+  const dot = el("circle", {r: 4.5, fill: "var(--series-all)", stroke: "var(--surface-1)", "stroke-width": 2, visibility: "hidden"}, svg);
+  const hit = el("rect", {x: left, y: 0, width: W - left - right, height: H, fill: "transparent"}, svg);
+  hit.addEventListener("mousemove", e => {
+    const box = svg.getBoundingClientRect();
+    const mx = (e.clientX - box.left) / box.width * W;
+    let best = points[0];
+    for (const p of points) if (Math.abs(sx(p.x) - mx) < Math.abs(sx(best.x) - mx)) best = p;
+    cross.setAttribute("x1", sx(best.x)); cross.setAttribute("x2", sx(best.x)); cross.setAttribute("visibility", "visible");
+    dot.setAttribute("cx", sx(best.x)); dot.setAttribute("cy", sy(best.y)); dot.setAttribute("visibility", "visible");
+    showTip(e, [time(best.x - best.span) + " to " + time(best.x), num(best.y) + " rooms, " + num(best.players) + " players"]);
+  });
+  hit.addEventListener("mouseleave", () => { cross.setAttribute("visibility", "hidden"); dot.setAttribute("visibility", "hidden"); hideTip(); });
+  container.replaceChildren(svg);
+}
+
+function tile(label, value, note) {
+  const d = document.createElement("div");
+  d.className = "tile";
+  for (const [cls, s] of [["label", label], ["value", value], ["note", note || ""]]) {
+    const e = document.createElement("div"); e.className = cls; e.textContent = s; d.appendChild(e);
+  }
+  return d;
+}
+
+function card(name) {
+  const c = document.querySelector(`[data-chart="${name}"]`);
+  return {chart: c.querySelector(".chart"), table: c.querySelector(".table")};
+}
+
+const TYPES = [["ai", "AI", "var(--series-ai)"], ["human", "Human", "var(--series-human)"]];
+
+function render(d) {
+  document.getElementById("updated").textContent = d.updatedAt ? "Data through " + time(d.updatedAt) : "No windows closed yet";
+
+  const latest = d.activity[d.activity.length - 1] || {rooms: 0, players: 0, bots: 0};
+  const ai = d.ai || {};
+  document.getElementById("tiles").replaceChildren(
+    tile("Active rooms", num(latest.rooms), "in the latest window"),
+    tile("Active players", num(latest.players), num(latest.bots) + " of them AI"),
+    tile("AI guess accuracy", ai.attempts ? pct(ai.correct_rate) : "n/a", num(ai.attempts || 0) + " guesses scored"),
+    tile("AI p95 latency", ai.p95_latency_ms != null ? (ai.p95_latency_ms / 1000).toFixed(1) + " s" : "n/a",
+         ai.p50_latency_ms != null ? "p50 " + (ai.p50_latency_ms / 1000).toFixed(1) + " s, latest window" : ""),
+    tile("Tokens per right AI guess", ai.correct ? num(ai.tokens_per_correct) : "n/a", "counting the misses before it"));
+
+  const act = d.activity.map(r => ({x: r.window_end, y: r.rooms, players: r.players, span: r.window_end - r.window_start}));
+  lineChart(card("activity").chart, act);
+  table(card("activity").table, ["Window", "Rooms", "Players", "AI players", "Events"],
+        d.activity.slice().reverse().map(r => [time(r.window_start) + " to " + time(r.window_end), num(r.rooms), num(r.players), num(r.bots), num(r.events)]));
+
+  const byType = (rows, key) => Object.fromEntries(rows.map(r => [r[key], r]));
+  const g = byType(d.guessing, "player_type");
+  barChart(card("guessing").chart, TYPES.filter(([k]) => g[k]).map(([k, name, color]) => ({
+    name, color, value: g[k].correct_rate,
+    tip: [name + " guesses", pct(g[k].correct_rate) + " right", num(g[k].correct) + " of " + num(g[k].guesses)]
+  })), {label: "Share of guesses that were right, AI and human", labelW: 70, rowH: 34, barH: 14});
+  table(card("guessing").table, ["Player type", "Guesses", "Right", "Share right", "Avg seconds left when right"],
+        TYPES.filter(([k]) => g[k]).map(([k, name]) => [name, num(g[k].guesses), num(g[k].correct), pct(g[k].correct_rate), g[k].avg_seconds_left_when_correct.toFixed(1)]));
+
+  const dr = byType(d.drawing, "drawer_type");
+  barChart(card("drawing").chart, TYPES.filter(([k]) => dr[k]).map(([k, name, color]) => ({
+    name, color, value: dr[k].guessed_rate,
+    tip: [name + " drawers", pct(dr[k].guessed_rate) + " of guessers got it", num(dr[k].turns) + " turns, " + dr[k].avg_strokes.toFixed(1) + " strokes each"]
+  })), {label: "Share of drawings that got guessed, AI and human drawers", labelW: 70, rowH: 34, barH: 14});
+  table(card("drawing").table, ["Drawer type", "Turns", "Share guessed", "Avg strokes"],
+        TYPES.filter(([k]) => dr[k]).map(([k, name]) => [name, num(dr[k].turns), pct(dr[k].guessed_rate), dr[k].avg_strokes.toFixed(1)]));
+
+  document.getElementById("hardest-sub").textContent = "Lowest share of guessers who got it, words drawn " + d.minTurns + "+ times";
+  document.getElementById("easiest-sub").textContent = "Highest share of guessers who got it, words drawn " + d.minTurns + "+ times";
+  for (const [name, rows] of [["hardest", d.hardestWords], ["easiest", d.easiestWords]]) {
+    barChart(card(name).chart, rows.map(r => ({
+      name: r.word, color: "var(--series-all)", value: r.correct_rate,
+      tip: [r.word, pct(r.correct_rate) + " of guessers got it", num(r.turns) + " turns, " + r.avg_seconds_used.toFixed(0) + " s on average"]
+    })), {label: name + " words by share of guessers who got them"});
+    table(card(name).table, ["Word", "Turns", "Share right", "Avg seconds"],
+          rows.map(r => [r.word, num(r.turns), pct(r.correct_rate), r.avg_seconds_used.toFixed(0)]));
+  }
+
+  const misses = document.getElementById("misses");
+  if (d.aiMisses.length === 0) {
+    misses.textContent = "Not enough AI guesses per word yet.";
+  } else {
+    table(misses, ["Word", "All players right", "AI right", "Gap", "AI guesses"],
+          d.aiMisses.map(r => [r.word, pct(r.players_rate), pct(r.ai_rate), (r.gap * 100).toFixed(0) + " pts", num(r.ai_attempts)]));
+  }
+}
+
+document.querySelectorAll("button.toggle").forEach(b => b.addEventListener("click", () => {
+  const c = b.closest(".card");
+  const showTable = c.querySelector(".table").classList.toggle("hidden") === false;
+  c.querySelector(".chart").classList.toggle("hidden", showTable);
+  b.textContent = showTable ? "Chart" : "Table";
+}));
+
+let lastData = null;
+let resizeTimer = null;
+window.addEventListener("resize", () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => { if (lastData) render(lastData); }, 150);
+});
+
+async function refresh() {
+  try {
+    const res = await fetch("api/dashboard", {cache: "no-store"});
+    const d = await res.json();
+    const waiting = d.status !== "ok";
+    document.getElementById("waiting").classList.toggle("hidden", !waiting);
+    document.getElementById("content").classList.toggle("hidden", waiting);
+    if (waiting) {
+      document.getElementById("waiting").textContent = d.message || "Waiting for data.";
+      document.getElementById("updated").textContent = "";
+    } else {
+      lastData = d;
+      render(d);
+    }
+  } catch (e) {
+    document.getElementById("updated").textContent = "Could not reach the dashboard server";
+  }
+}
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>
