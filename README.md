@@ -1,6 +1,4 @@
-# mini-stream
-
-*Written with the help of Claude.*
+# Doodle Room Analytics
 
 A streaming ETL pipeline built from scratch in Java. It has a log broker modeled on
 [Kafka](https://kafka.apache.org/) and, coming next, a stream processor modeled on
