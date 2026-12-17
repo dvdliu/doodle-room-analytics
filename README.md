@@ -36,7 +36,8 @@ the same way, with its broker depending on its clients module.
 | Stream engine with parallel operators, backpressure, watermarks, and windows | done |
 | Word stats job, the first job on the engine | done |
 | Checkpointing with aligned barriers, restarts, and restore after a crash | done |
-| Keyed state with expiry and interval joins | next |
+| Keyed state with time to live, keyed process functions, and interval joins | done |
+| SQLite upsert sink | next |
 | Analytics jobs and dashboard | planned |
 | Benchmarks against real Kafka and Flink | planned |
 
@@ -93,6 +94,57 @@ busy polling loop.
 sends a partition's batch when it is full or when its oldest record has waited a few
 milliseconds. Records with the same key always go to the same partition, so a room's events
 stay in order.
+
+### Keyed state
+
+For logic that windows do not cover, a `KeyedProcessFunction` handles one record at a time with
+state that belongs to the record's key.
+
+```java
+class Dedupe extends KeyedProcessFunction<String, GameEvent, GameEvent> {
+    private MapState<String, Boolean> seen;
+
+    public void open(StateContext state) {
+        seen = state.mapState("seen-ids", Duration.ofMinutes(10)); // forget ids after 10 minutes
+    }
+
+    public void processElement(GameEvent e, Context<String, GameEvent> ctx) {
+        if (!seen.contains(e.eventId())) {
+            seen.put(e.eventId(), true);
+            ctx.collect(e);
+        }
+    }
+}
+
+events.keyBy(GameEvent::roomCode).process(Dedupe::new);
+```
+
+A state handle has no key of its own. Before each record or timer, the operator sets the
+current key, so the handle always reads and writes the state of the record being handled. That
+is also why `process` takes a supplier like `Dedupe::new`. Every parallel subtask gets its own
+function and its own handles, instead of sharing one instance across threads.
+
+State can expire. As in Flink, the time to live is wall clock time, it starts again on every
+write, an expired value reads as missing at once, and a sweep about once a second frees the
+memory. State and per key timers both go into checkpoints.
+
+### Interval joins
+
+An interval join pairs records from two keyed streams that have the same key and event times
+close enough together.
+
+```java
+attempts.keyBy(Attempt::turnId)
+    .intervalJoin(turnsEnded.keyBy(TurnEnded::turnId))
+    .between(Duration.ZERO, Duration.ofMinutes(2))   // the turn ended up to 2 minutes after the attempt
+    .process((attempt, ended, out) -> out.collect(new Scored(attempt, ended.word())));
+```
+
+Each left record at time t matches every right record of the same key between t + lower and
+t + upper. Both sides wait in a buffer per key, sorted by time, and each match is made once by
+whichever side arrives second. A buffered record is dropped as soon as the watermark rules out
+any more matches for it, so the buffers stay as small as the bounds allow. A record at or before
+the watermark is late, since its partners may be gone, and is dropped and counted instead.
 
 ### What's simplified
 
@@ -207,12 +259,14 @@ which works out how hard each word is from the turns it was drawn in.
 
 | Part | Where | What it does |
 | --- | --- | --- |
-| API | `DataStream`, `KeyedStream`, `WindowedStream` | map, filter, flatMap, keyBy, rebalance, windows, side outputs, custom operators |
+| API | `DataStream`, `KeyedStream`, `WindowedStream`, `IntervalJoin` | map, filter, flatMap, keyBy, rebalance, windows, keyed process functions, interval joins, side outputs, custom operators |
 | Runtime | `runtime/JobRunner`, `OperatorTask`, `SourceTask` | Splits each operator into parallel subtasks, one thread each, wired together with bounded queues |
 | Event time | `WatermarkStrategy`, `runtime/SourceTask` | Watermarks per partition, the minimum across channels, and idleness |
 | Timers | `runtime/TimerService` | Event-time timers that fire in order as the watermark passes them |
 | Windows | `windows/*` | Tumbling, sliding, and session windows with allowed lateness and late data side outputs |
 | Connectors | `connectors/*` | Broker source, in bounded or endless mode, and broker sink, plus in-memory ones for tests |
+| Keyed state | `state/*`, `operators/KeyedProcessOperator` | Value and map state per key, with time to live, and event-time timers per key |
+| Interval joins | `operators/IntervalJoinOperator` | Joins two keyed streams on key and a range of event time |
 | Checkpoints | `runtime/CheckpointCoordinator`, `OperatorTask` | Aligned barriers, snapshots of operator state and source offsets, restarts from the latest checkpoint |
 
 ### Design choices
@@ -252,6 +306,9 @@ operator state needs no locks. Parallelism comes from more subtasks, not threads
 - A checkpoint pauses each subtask briefly while it saves, and state is written with Java
   serialization. Flink saves in the background and has its own fast serializers.
 - A checkpoint can only be restored with the same parallelism and job graph it was taken with.
+- Timers are event time only. State time to live is wall clock time only.
+- Everything kept in state must be Serializable. A job that keeps something that is not fails at
+  its first checkpoint with a message naming the class.
 - The broker sink is at least once. Exactly-once results come from writing them as upserts.
 - Only event time. There are no processing-time windows.
 
@@ -298,6 +355,12 @@ dashboard's database will do, makes the replays harmless.
 window count comes out exactly right. To make sure that test can catch a real mistake, I broke
 alignment on purpose so that an operator saved its state on the first barrier without waiting
 for the others. The test failed in every run, then passed again once alignment was put back.
+I did the same with keyed state and join buffers, making their restore do nothing. The keyed
+state test caught it straight away. The join test at first did not, because its sink kept every
+result the failed attempt had sent before crashing, which hid the lost matches whenever their
+partners happened to arrive before the failure. The test now uses a sink that only keeps results
+once a checkpoint barrier flushes it, like a transactional sink, so the final answer has to come
+from restored state and replay alone. With that, the broken restore fails every run.
 
 **A real crash.** I ran two copies of the word stats job live on the same load generator events,
 a baseline and one with checkpoints every second, each writing to its own topic. Partway
@@ -403,3 +466,8 @@ The checkpoint tests check that checkpoints complete and old ones are deleted, t
 on purpose part way through restarts from a checkpoint and still counts every record exactly
 once, that a stopped job resumes from its checkpoint when started again, that a job without
 checkpoints starts over or gives up, and that restoring with a different parallelism is refused.
+The keyed state tests cover state kept per key, time to live and the cleanup sweep, timers per
+key, snapshots, and running totals that come out exactly right across a failure. The join tests
+cover the bounds in both arrival orders, buffers emptying as the watermark moves, late records,
+snapshots, a parallel join across a failure checked against a brute force join, and the error
+for state that cannot be serialized.
