@@ -278,8 +278,8 @@ is running.
 | 2 | Event schema, ingest gateway with dead letters, Doodle Room `EventPublisher` and bot flag, AI player telemetry, load generator | done |
 | 3 | Stream engine core with operators, keyBy, parallelism, backpressure, broker sink, event time, watermarks, windows | done |
 | 4 | Keyed state with expiry, interval joins, barrier checkpointing, recovery, upsert sink, crash test | done |
-| 5 | Cleaning job, game and AI analytics jobs, SQLite sink, dashboard | in progress, cleaning and analytics jobs done, dashboard next |
-| 6 | Benchmarks against real Kafka and Flink in docker-compose | |
+| 5 | Cleaning job, game and AI analytics jobs, SQLite sink, dashboard | done |
+| 6 | Benchmarks against real Kafka and Flink in docker-compose | next |
 | 7 | Website project page, diagram, demo video | |
 
 Milestone 2 touches three repos. The gateway and load generator live here. The publisher and

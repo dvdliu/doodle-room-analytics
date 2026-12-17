@@ -40,9 +40,9 @@ the same way, with its broker depending on its clients module.
 | JDBC upsert sink, with word stats written to SQLite | done |
 | Cleaning job that drops duplicates, checks payloads, and routes events | done |
 | Analytics job writing six SQLite tables, including the AI guess join | done |
-| Dashboard | next |
+| Dashboard reading the analytics tables | done |
+| Benchmarks against real Kafka and Flink | next |
 | Analytics jobs and dashboard | planned |
-| Benchmarks against real Kafka and Flink | planned |
 
 ## The broker
 
@@ -479,6 +479,30 @@ the patterns the simulation builds in, and one it does not spell out.
 | Whose drawings get guessed more? | the AI's, 84% against 75%, with fewer strokes. The AI always picks the shortest word offered, which is usually the easy one |
 | What does a correct AI guess cost? | about 4,230 tokens, counting the wrong guesses before it |
 
+## The dashboard
+
+![The dashboard, showing a run of the load generator's simulated games](docs/dashboard.png)
+
+*The numbers above come from a minute of the load generator's simulated games, not real
+players.*
+
+[DashboardServer](doodle-analytics/src/main/java/com/ministream/dashboard/DashboardServer.java)
+serves one page and one JSON endpoint, `/api/dashboard`, which the page polls every 5 seconds.
+It shows the active rooms and players, the AI's accuracy, latency, and token cost, AI against
+human guessers and drawers, the hardest and easiest words, and the words the AI misses most
+compared with all players.
+
+- It opens the SQLite file read only, and only once it exists. A reader that creates the file
+  while a job's sink is creating it can make SQLite treat the sink's file as moved, so the
+  dashboard waits for the analytics job to make it.
+- Blue always means AI and orange always means human, from a palette checked for color
+  blindness, and charts about every player use a neutral gray so blue never gets read as AI
+  by mistake. Every chart has a table view, a hover tooltip, and a dark mode with its own
+  colors. Charts are drawn at their real width, so the text stays readable on a phone.
+- It is plain HTML, SVG, and JavaScript with no libraries, so it works offline.
+- `--snapshot dashboard.json` writes the JSON once and exits, for a page that should show the
+  results when nothing is running.
+
 ## Running it
 
 You need JDK 17 or newer and Maven 3.6 or newer.
@@ -520,6 +544,13 @@ Then run the analytics job, which writes every table into one SQLite file.
 ```bash
 java -cp doodle-analytics/target/doodle-analytics.jar com.ministream.jobs.AnalyticsJob \
   --broker localhost:9092 --parallelism 4 --sqlite analytics.db --checkpoint-dir ./checkpoints/analytics
+```
+
+Then start the dashboard and open http://localhost:8095.
+
+```bash
+java -cp doodle-analytics/target/doodle-analytics.jar com.ministream.dashboard.DashboardServer \
+  --sqlite analytics.db --port 8095
 ```
 
 The word stats job is the first job written for the engine, kept as a small example that reads
@@ -602,4 +633,6 @@ cleaning job to check that every distinct event lands exactly once in the right 
 repeat check switched off on purpose, both tests fail. The analytics test runs the whole pipeline,
 load generator, gateway, broker, cleaning job, and analytics job, and checks all six tables
 against answers worked out by brute force from the clean topics, including the distinct rooms in
-every sliding window and every AI guess scored through the join.
+every sliding window and every AI guess scored through the join. The dashboard tests check that
+it waits without creating the database, that its JSON adds up the job's real tables correctly,
+and that a snapshot can be written.
