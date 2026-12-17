@@ -19,6 +19,10 @@
             <artifactId>mini-stream-client</artifactId>
         </dependency>
         <dependency>
+            <groupId>com.ministream</groupId>
+            <artifactId>mini-stream-engine</artifactId>
+        </dependency>
+        <dependency>
             <groupId>com.google.code.gson</groupId>
             <artifactId>gson</artifactId>
         </dependency>
