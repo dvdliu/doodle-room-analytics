@@ -242,9 +242,10 @@ is running.
 
 ### 6. Load and benchmarks
 
-- A load generator that plays fake games, including fake bot telemetry, and produces events at
-  a chosen rate. The real AI player can also be pointed at a Doodle Room server to make real
-  games, for example several bots playing each other.
+- A load generator (done) that plays simulated games, including bot telemetry, and sends their
+  events through the gateway at a chosen rate. It can mix in malformed events, duplicates, and
+  late events, and a seed makes a run repeatable. The real AI player can also be pointed at a
+  Doodle Room server to make real games, for example several bots playing each other.
 - A benchmark for broker throughput and end to end latency at different batch sizes.
 - A `docker-compose.yml` that runs real Kafka and real Flink. The same events and the same word
   difficulty job run on both stacks, and the benchmark prints the two side by side.
@@ -256,8 +257,8 @@ is running.
 | # | Milestone | Status |
 | --- | --- | --- |
 | 1 | Broker with segmented log, index, recovery, retention, offsets topic, long poll, TCP protocol, Java client, tests | done |
-| 2 | Event schema, ingest gateway with dead letters, Doodle Room `EventPublisher` and bot flag, AI player telemetry, load generator | in progress, only the load generator left |
-| 3 | Stream engine core with operators, keyBy, parallelism, backpressure, broker sink, event time, watermarks, windows | |
+| 2 | Event schema, ingest gateway with dead letters, Doodle Room `EventPublisher` and bot flag, AI player telemetry, load generator | done |
+| 3 | Stream engine core with operators, keyBy, parallelism, backpressure, broker sink, event time, watermarks, windows | next |
 | 4 | Keyed state with expiry, interval joins, barrier checkpointing, recovery, upsert sink, crash test | |
 | 5 | Cleaning job, game and AI analytics jobs, SQLite sink, dashboard | |
 | 6 | Benchmarks against real Kafka and Flink in docker-compose | |

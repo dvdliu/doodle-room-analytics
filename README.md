@@ -32,8 +32,8 @@ the same way, with its broker depending on its clients module.
 | HTTP ingest gateway with envelope checks and dead letters | done |
 | Doodle Room event publisher, in the Doodle-Room repo | done |
 | AI player telemetry, in the doodle-room-ai-player repo | done |
-| Load generator | next |
-| Stream engine with windows, watermarks, and checkpointing | planned |
+| Load generator with bad, duplicate, and late events | done |
+| Stream engine with windows, watermarks, and checkpointing | next |
 | Analytics jobs and dashboard | planned |
 | Benchmarks against real Kafka and Flink | planned |
 
@@ -139,6 +139,37 @@ has an id and the cleaning job drops repeats.
 What's simplified here is that there's no authentication. The gateway is meant to run next to
 the event sources, not on the open internet.
 
+## The load generator
+
+The load generator plays many simulated Pictionary games at once and sends their events through
+the real gateway at a target rate. It produces every Doodle Room event type plus the AI player's
+telemetry, with the same fields as the real publishers, so everything downstream can be tested
+without anyone playing.
+
+The games are shaped like real play, so the analytics jobs will have real patterns to find.
+Easy words get guessed more often than hard ones, guesses get better as the drawing fills in,
+AI players do worse than humans on hard words, and an AI drawing that fell back to the
+placeholder shape is rarely guessed. Each AI guess attempt is followed by the server's verdict
+with the same turn id, just like the real bot and server.
+
+It can also mix in trouble, each as a fraction of events.
+
+| Trouble | What it does | What should catch it |
+| --- | --- | --- |
+| bad events | extra malformed events, like a missing room code or an unknown type | the gateway sends them to `dead-letters` |
+| duplicates | the same event sent twice with the same id, like a publisher retry | the cleaning job drops repeats |
+| late events | an event held back for a while before sending, keeping its original event time | the stream engine's watermarks |
+
+With `--seed`, a run plays exactly the same games and the same trouble every time.
+
+On my laptop, with the broker, the gateway, and the generator all running locally, it kept up
+with the target rate and lost nothing.
+
+| Target | Reached | Accepted | Bad events rejected | Lost | POST latency p50 / p99 |
+| --- | --- | --- | --- | --- | --- |
+| 2,000 events/s | 1,999/s | 20,189 | 175 of 175 | 0 | 6 ms / 40 ms |
+| 10,000 events/s | 9,993/s | 100,931 | 988 of 988 | 0 | 4 ms / 15 ms |
+
 ## Running it
 
 You need JDK 17 or newer and Maven 3.6 or newer.
@@ -158,6 +189,13 @@ java -jar doodle-analytics/target/doodle-analytics.jar --port 8090 --broker loca
 
 curl -X POST localhost:8090/v1/events -d "[{\"eventId\": \"e1\", \"source\": \"doodle-room\",
   \"type\": \"GUESS\", \"roomCode\": \"K3QX7\", \"eventTime\": $(date +%s)000, \"payload\": {}}]"
+```
+
+Or point the load generator at it. Run it with `--help` to see every option.
+
+```bash
+java -cp doodle-analytics/target/doodle-analytics.jar com.ministream.loadgen.LoadGenMain \
+  --rate 2000 --seconds 30 --rooms 100 --late-fraction 0.05 --seed 1
 ```
 
 Using the client from Java looks like this.
@@ -195,4 +233,8 @@ long poll timing, error codes, and a consumer recovering after retention deleted
 The gateway tests send real HTTP requests to a gateway backed by a real broker. They read the
 topics back to check where each event landed, and they cover bad bodies, size limits, stats, and
 a broker outage followed by recovery. The schema tests check the bundled Doodle schema and that
-malformed schema files are refused at startup.
+malformed schema files are refused at startup. The load generator tests check that simulated
+games are consistent and pass the gateway's checks, that a seed repeats a game exactly, and that
+easy words really are guessed more than hard ones. One more test runs the generator against a
+real gateway and broker and checks that every good, bad, duplicate, and late event landed where
+it should.
