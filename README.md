@@ -16,7 +16,8 @@ The full plan and the roadmap are in [DESIGN.md](DESIGN.md).
 | --- | --- |
 | Broker with segmented logs, offset index, crash recovery, retention, consumer offsets, long poll | done |
 | Java producer, consumer, and admin client | done |
-| Doodle Room event publisher and ingest gateway | next |
+| HTTP ingest gateway with envelope checks and dead letters | done |
+| Doodle Room event publisher and AI player telemetry | next |
 | Stream engine with windows, watermarks, and checkpointing | planned |
 | Analytics jobs and dashboard | planned |
 | Benchmarks against real Kafka and Flink | planned |
@@ -79,6 +80,42 @@ stay in order.
 - The offsets topic is never compacted, so it grows with every commit.
 - Each connection is served by its own thread, which is fine for tens of clients but not thousands.
 
+## The ingest gateway
+
+Event sources don't speak the broker's binary protocol. They POST JSON to the gateway, which
+checks each event and produces it to the broker.
+
+```
+ POST /v1/events  [ {event}, {event}, ... ]
+        │
+        ▼
+ envelope check ──ok──▶ raw-events    keyed by room code, record time = event time
+        │
+        └──bad──────▶ dead-letters  { "reason": ..., "receivedAt": ..., "event": ... }
+```
+
+The gateway is not a stream processor, and it keeps nothing between requests. It only checks
+the shared envelope, which means a known source and type, an event id, a room code, an event
+time within the last 7 days, and an object payload. Everything after that, like dropping
+duplicates and normalizing fields, is the job of the cleaning job on the stream engine.
+
+| Response | When |
+| --- | --- |
+| `200` with accepted and rejected counts and a reason for each rejected index | the batch was stored, including its dead letters |
+| `400` | the body isn't a JSON array. It still goes to `dead-letters` so it can be inspected |
+| `413` | the body is over 1 MB or has more than 1000 events. Nothing is stored |
+| `503` | the broker couldn't be reached. Retry the whole batch |
+
+A `200` only comes back after the broker has every event in the batch. After a `503`, some of
+the batch may already be stored, so a retry can repeat events. That's fine, since every event
+has an id and the cleaning job drops repeats.
+
+`GET /v1/stats` returns counters for received, accepted, rejected, and failed batches, and
+`GET /health` is for liveness checks.
+
+What's simplified here is that there's no authentication. The gateway is meant to run next to
+the event sources, not on the open internet.
+
 ## Running it
 
 You need JDK 17 or newer and Maven 3.6 or newer.
@@ -90,6 +127,15 @@ java -jar target/mini-stream.jar --port 9092 --data-dir ./data
 
 Run `java -jar target/mini-stream.jar --help` for the other flags, which cover segment size,
 retention, and fsync behavior.
+
+Then start the gateway in another terminal and send it an event.
+
+```bash
+java -cp target/mini-stream.jar com.ministream.ingest.IngestMain --port 8090 --broker localhost:9092
+
+curl -X POST localhost:8090/v1/events -d "[{\"eventId\": \"e1\", \"source\": \"doodle-room\",
+  \"type\": \"GUESS\", \"roomCode\": \"K3QX7\", \"eventTime\": $(date +%s)000, \"payload\": {}}]"
+```
 
 Using the client from Java looks like this.
 
@@ -121,5 +167,8 @@ The storage tests cover record encoding, reads from any offset, the size limit o
 recovery from a torn write and from a corrupted record, an index that points past the end of
 the log, segment rolling, size and age retention, and readers running while a writer appends.
 The broker tests start a real broker on a free port and check key ordering across partitions,
-resuming a consumer group, surviving a restart, long poll timing, error codes, and a consumer
-recovering after retention deleted its position.
+resuming a consumer group, surviving a restart, a client reconnecting after the server restarts,
+long poll timing, error codes, and a consumer recovering after retention deleted its position.
+The gateway tests send real HTTP requests to a gateway backed by a real broker. They read the
+topics back to check where each event landed, and they cover bad bodies, size limits, stats, and
+a broker outage followed by recovery.

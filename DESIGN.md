@@ -213,7 +213,7 @@ is running.
 | # | Milestone | Status |
 | --- | --- | --- |
 | 1 | Broker with segmented log, index, recovery, retention, offsets topic, long poll, TCP protocol, Java client, tests | done |
-| 2 | Event schema, ingest gateway with dead letters, Doodle Room `EventPublisher` and bot flag, AI player telemetry, load generator | next |
+| 2 | Event schema, ingest gateway with dead letters, Doodle Room `EventPublisher` and bot flag, AI player telemetry, load generator | in progress, gateway done |
 | 3 | Stream engine core with operators, keyBy, parallelism, backpressure, broker sink, event time, watermarks, windows | |
 | 4 | Keyed state with expiry, interval joins, barrier checkpointing, recovery, upsert sink, crash test | |
 | 5 | Cleaning job, game and AI analytics jobs, SQLite sink, dashboard | |
