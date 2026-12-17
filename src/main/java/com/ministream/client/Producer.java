@@ -83,12 +83,15 @@ public final class Producer implements Closeable {
             if (closed) {
                 throw new IllegalStateException("producer is closed");
             }
-            if (batches.isEmpty()) {
+            boolean wasEmpty = batches.isEmpty();
+            if (wasEmpty) {
                 oldestPendingNanos = System.nanoTime();
             }
             List<Pending> batch = batches.computeIfAbsent(tp, k -> new ArrayList<>());
             batch.add(new Pending(timestamp, key, value, future));
-            if (batch.size() >= config.batchSize()) {
+            // Wake the sender for the first record so it starts the linger timer, and again
+            // when a batch fills up so it does not wait out the rest of the linger.
+            if (wasEmpty || batch.size() >= config.batchSize()) {
                 lock.notifyAll();
             }
         }
