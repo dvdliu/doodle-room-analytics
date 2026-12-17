@@ -12,11 +12,13 @@
     <!--
         client            wire protocol and the Java client. No dependencies.
         broker            the Kafka-like broker. Depends on client for the protocol, like Kafka's core does.
+        stream            the Flink-like stream engine. Reads and writes topics through client.
         doodle-analytics  the Doodle Room pipeline built on top. The only module that knows about games.
     -->
     <modules>
         <module>client</module>
         <module>broker</module>
+        <module>stream</module>
         <module>doodle-analytics</module>
     </modules>
 
@@ -37,6 +39,11 @@
             <dependency>
                 <groupId>com.ministream</groupId>
                 <artifactId>mini-stream-broker</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.ministream</groupId>
+                <artifactId>mini-stream-engine</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>

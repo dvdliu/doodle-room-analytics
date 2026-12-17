@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.ministream</groupId>
+        <artifactId>mini-stream-parent</artifactId>
+        <version>0.1.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>mini-stream-engine</artifactId>
+    <description>The Flink-like stream engine. Uses only the JDK and the mini-stream client.</description>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.ministream</groupId>
+            <artifactId>mini-stream-client</artifactId>
+        </dependency>
+        <!-- The connector tests start a real broker in process. -->
+        <dependency>
+            <groupId>com.ministream</groupId>
+            <artifactId>mini-stream-broker</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+</project>
