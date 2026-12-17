@@ -237,7 +237,7 @@ The first job is the transform step of the ETL. The rest are analytics on its ou
 
 | Job | What it computes | Windowing and state |
 | --- | --- | --- |
-| Cleaning | Drops duplicate event ids, normalizes words and room codes, fills derived fields like turn id where missing, and routes each event to `game-events`, `strokes`, or `ai-events` | keyed state of seen event ids per room, expiring after 10 minutes |
+| Cleaning (done) | Drops duplicate event ids, checks each type's required payload fields, normalizes words and room codes, adds the ingest lag, and routes each event to `game-events`, `strokes`, or `ai-events`, with bad payloads going to `dead-letters` | keyed map state of seen event ids per room, expiring after 10 minutes |
 | Word difficulty | per word, rate of correct guesses, close guesses, and average time to first correct guess | tumbling, 1 minute, plus all time totals |
 | Turn summary | per turn, joins `TURN_STARTED`, `WORD_CHOSEN`, guesses, and `TURN_ENDED` into one row | session per turn id |
 | Active rooms | rooms and players with any event in the last 5 minutes, split into humans and bots | sliding, 5 minutes every 30 seconds |
@@ -274,7 +274,7 @@ is running.
 | 2 | Event schema, ingest gateway with dead letters, Doodle Room `EventPublisher` and bot flag, AI player telemetry, load generator | done |
 | 3 | Stream engine core with operators, keyBy, parallelism, backpressure, broker sink, event time, watermarks, windows | done |
 | 4 | Keyed state with expiry, interval joins, barrier checkpointing, recovery, upsert sink, crash test | done |
-| 5 | Cleaning job, game and AI analytics jobs, SQLite sink, dashboard | next |
+| 5 | Cleaning job, game and AI analytics jobs, SQLite sink, dashboard | in progress, cleaning job done |
 | 6 | Benchmarks against real Kafka and Flink in docker-compose | |
 | 7 | Website project page, diagram, demo video | |
 

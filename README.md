@@ -38,7 +38,8 @@ the same way, with its broker depending on its clients module.
 | Checkpointing with aligned barriers, restarts, and restore after a crash | done |
 | Keyed state with time to live, keyed process functions, and interval joins | done |
 | JDBC upsert sink, with word stats written to SQLite | done |
-| Cleaning job, analytics jobs, and dashboard | next |
+| Cleaning job that drops duplicates, checks payloads, and routes events | done |
+| Analytics jobs and dashboard | next |
 | Analytics jobs and dashboard | planned |
 | Benchmarks against real Kafka and Flink | planned |
 
@@ -408,6 +409,37 @@ running. Getting this result right took a few tries, and each wrong result was a
   results before the input went quiet sat uncommitted and was rolled back when the job stopped.
   The sink now commits on a timer.
 
+## The cleaning job
+
+The [CleaningJob](doodle-analytics/src/main/java/com/ministream/jobs/CleaningJob.java) is the
+transform step of the ETL. It reads `raw-events` and writes clean events to one topic per kind.
+
+```
+raw-events ──▶ key by room ──▶ clean ──┬──▶ game-events
+                                       ├──▶ strokes          (side output)
+                                       ├──▶ ai-events        (side output)
+                                       └──▶ dead-letters     (side output, with the reason)
+```
+
+For each event it drops repeats of an event id the room has seen in the last 10 minutes, kept
+in keyed map state with a time to live. It checks the payload fields that event type needs,
+since the gateway only checks the envelope, and sends events missing one to `dead-letters`
+with a reason like `GUESS is missing kind`. It uppercases room codes, trims and lowercases
+words and guesses, and adds `ingestLagMs`, the time from the event happening to the gateway
+receiving it. Then it routes the event by kind.
+
+It keys by room code rather than event id. A room's duplicates still meet on one subtask, and
+keeping a room on one subtask also keeps its events in order, so the clean topics are ordered per
+room just like `raw-events`.
+
+The broker sink delivers at least once, so a restore can still repeat events in the clean
+topics. The analytics jobs drop repeats again with the same `DropDuplicates` function.
+
+**A live run.** With checkpoints every second, the job ran while the load generator sent 2,000
+events a second for 20 seconds, with 3% sent twice. The gateway accepted 41,170 events. The job
+dropped 1,180 repeats, exactly as many as the generator sent, and wrote 22,165 game events,
+12,052 strokes, and 5,773 AI events, which adds up to the 39,990 distinct events generated.
+
 ## Running it
 
 You need JDK 17 or newer and Maven 3.6 or newer.
@@ -434,6 +466,14 @@ Or point the load generator at it. Run it with `--help` to see every option.
 ```bash
 java -cp doodle-analytics/target/doodle-analytics.jar com.ministream.loadgen.LoadGenMain \
   --rate 2000 --seconds 30 --rooms 100 --late-fraction 0.05 --seed 1
+```
+
+Then run the cleaning job, which reads `raw-events` and keeps the clean topics up to date. It
+takes `--parallelism`, `--bounded`, and `--checkpoint-dir` like the other jobs.
+
+```bash
+java -cp doodle-analytics/target/doodle-analytics.jar com.ministream.jobs.CleaningJob \
+  --broker localhost:9092 --parallelism 4 --checkpoint-dir ./checkpoints/cleaning
 ```
 
 Then run the word stats job. It prints each window's result and writes it to the `word-stats`
@@ -509,4 +549,7 @@ for state that cannot be serialized. The SQLite tests check that writing a key a
 row, that rows not committed by a checkpoint roll back, that a live job commits the end of a
 burst while its input is quiet, and that the word stats table matches the expected totals.
 Another broker test drops every connection while a consumer is reading and checks that it
-carries on.
+carries on. The cleaning tests check routing, dropping repeats, payload rules, and normalizing
+on handmade events, and run the load generator with repeats through the gateway, broker, and
+cleaning job to check that every distinct event lands exactly once in the right topic. With the
+repeat check switched off on purpose, both tests fail.
