@@ -233,7 +233,11 @@ Notes for later
 
 ### 4. Jobs
 
-The first job is the transform step of the ETL. The rest are analytics on its output.
+The first job is the transform step of the ETL. The rest are analytics on its output. They are
+built as one AnalyticsJob that reads the clean topics once and writes six SQLite tables:
+`word_stats`, `guessing_stats` for AI vs human guessers, `drawing_stats` for AI vs human drawers
+and drawing effort, `active_rooms`, and `ai_guess_quality` and `ai_stats` from the interval join.
+The turn summary below was folded into those tables rather than kept as its own job.
 
 | Job | What it computes | Windowing and state |
 | --- | --- | --- |
@@ -274,7 +278,7 @@ is running.
 | 2 | Event schema, ingest gateway with dead letters, Doodle Room `EventPublisher` and bot flag, AI player telemetry, load generator | done |
 | 3 | Stream engine core with operators, keyBy, parallelism, backpressure, broker sink, event time, watermarks, windows | done |
 | 4 | Keyed state with expiry, interval joins, barrier checkpointing, recovery, upsert sink, crash test | done |
-| 5 | Cleaning job, game and AI analytics jobs, SQLite sink, dashboard | in progress, cleaning job done |
+| 5 | Cleaning job, game and AI analytics jobs, SQLite sink, dashboard | in progress, cleaning and analytics jobs done, dashboard next |
 | 6 | Benchmarks against real Kafka and Flink in docker-compose | |
 | 7 | Website project page, diagram, demo video | |
 

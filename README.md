@@ -39,7 +39,8 @@ the same way, with its broker depending on its clients module.
 | Keyed state with time to live, keyed process functions, and interval joins | done |
 | JDBC upsert sink, with word stats written to SQLite | done |
 | Cleaning job that drops duplicates, checks payloads, and routes events | done |
-| Analytics jobs and dashboard | next |
+| Analytics job writing six SQLite tables, including the AI guess join | done |
+| Dashboard | next |
 | Analytics jobs and dashboard | planned |
 | Benchmarks against real Kafka and Flink | planned |
 
@@ -440,6 +441,44 @@ events a second for 20 seconds, with 3% sent twice. The gateway accepted 41,170 
 dropped 1,180 repeats, exactly as many as the generator sent, and wrote 22,165 game events,
 12,052 strokes, and 5,773 AI events, which adds up to the 39,990 distinct events generated.
 
+## The analytics job
+
+The [AnalyticsJob](doodle-analytics/src/main/java/com/ministream/jobs/AnalyticsJob.java) runs
+every analysis as one job graph. It reads `game-events` and `ai-events` once each, drops repeats
+with `DropDuplicates`, since a restore of the cleaning job can repeat events, and fans the two
+streams out to six SQLite tables.
+
+| Table | What it holds | Built with |
+| --- | --- | --- |
+| `word_stats` | per word, turns, guessers, correct guesses, and time used | tumbling window on `TURN_ENDED` |
+| `guessing_stats` | AI and human guessers, how often they are right and with how much time left | tumbling window on `GUESS` |
+| `drawing_stats` | AI and human drawers, how often their drawings get guessed and with how many strokes | tumbling window on `TURN_ENDED` |
+| `active_rooms` | distinct rooms, players, and bots active recently | sliding window on every event |
+| `ai_guess_quality` | per word, how often the AI's guesses were right and how much it had seen | interval join, then a tumbling window |
+| `ai_stats` | the AI overall, accuracy, p50 and p95 latency, and tokens per correct guess | interval join, then a tumbling window |
+
+To score an AI guess, the job needs the word, which the AI's own event does not have. So each
+`AI_GUESS_ATTEMPT` is joined by turn id with the `TURN_ENDED` that follows it within 10 minutes,
+which names the word. Both sides are mapped to small serializable records first, since join
+buffers go into checkpoints.
+
+Every table is keyed by its group and window start and written as upserts, so late firings and
+replays overwrite rows. All six sinks share one SQLite file. Switching a file to WAL mode needs
+it to itself, so the job creates the file, its tables, and WAL mode from one connection before
+any sink connects, and the sinks wait on each other with a busy timeout.
+
+**A live run.** The cleaning and analytics jobs ran with checkpoints while the load generator
+played a minute of games at 1,000 events a second, 40% of players being AI. The tables found
+the patterns the simulation builds in, and one it does not spell out.
+
+| Question | Answer |
+| --- | --- |
+| Who guesses better? | humans, 38% of guesses right against 32% for the AI |
+| Hardest words, with 10 or more turns | gravity and nostalgia at 40%, insomnia and photosynthesis at 44% |
+| Easiest words | tree at 95%, boat and fish at 90% |
+| Whose drawings get guessed more? | the AI's, 84% against 75%, with fewer strokes. The AI always picks the shortest word offered, which is usually the easy one |
+| What does a correct AI guess cost? | about 4,230 tokens, counting the wrong guesses before it |
+
 ## Running it
 
 You need JDK 17 or newer and Maven 3.6 or newer.
@@ -476,7 +515,15 @@ java -cp doodle-analytics/target/doodle-analytics.jar com.ministream.jobs.Cleani
   --broker localhost:9092 --parallelism 4 --checkpoint-dir ./checkpoints/cleaning
 ```
 
-Then run the word stats job. It prints each window's result and writes it to the `word-stats`
+Then run the analytics job, which writes every table into one SQLite file.
+
+```bash
+java -cp doodle-analytics/target/doodle-analytics.jar com.ministream.jobs.AnalyticsJob \
+  --broker localhost:9092 --parallelism 4 --sqlite analytics.db --checkpoint-dir ./checkpoints/analytics
+```
+
+The word stats job is the first job written for the engine, kept as a small example that reads
+`raw-events` directly. It prints each window's result and writes it to the `word-stats`
 topic. Leave off `--bounded` to keep it running on live data.
 
 ```bash
@@ -552,4 +599,7 @@ Another broker test drops every connection while a consumer is reading and check
 carries on. The cleaning tests check routing, dropping repeats, payload rules, and normalizing
 on handmade events, and run the load generator with repeats through the gateway, broker, and
 cleaning job to check that every distinct event lands exactly once in the right topic. With the
-repeat check switched off on purpose, both tests fail.
+repeat check switched off on purpose, both tests fail. The analytics test runs the whole pipeline,
+load generator, gateway, broker, cleaning job, and analytics job, and checks all six tables
+against answers worked out by brute force from the clean topics, including the distinct rooms in
+every sliding window and every AI guess scored through the join.
