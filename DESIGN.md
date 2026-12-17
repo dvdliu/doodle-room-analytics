@@ -35,6 +35,21 @@ from-scratch parts are honest and also that I can use the real tools.
                                   malformed └──────────────────┘                                   └───────────┘
 ```
 
+## Code layout
+
+The platform is kept apart from the one app built on it. The broker, client, and stream engine
+are general purpose and never mention games. Everything about Doodle Room lives in
+`doodle-analytics`.
+
+| Module | Contents | Depends on |
+| --- | --- | --- |
+| `client` | wire protocol, producer, consumer, admin client | the JDK only |
+| `broker` | storage, request handling, TCP server | `client`, which holds the protocol, the same split Kafka uses |
+| `stream` | the stream engine, added in milestone 3 | `client` |
+| `doodle-analytics` | ingest gateway, event schema, cleaning and analytics jobs, dashboard | `client`, `stream`, Gson |
+
+If the broker or the engine ever becomes its own repo, it can move out as one folder.
+
 ## Components
 
 ### 1. Broker (milestone 1, done)
@@ -75,6 +90,10 @@ For each batch it receives, the gateway does three things.
 
 Keying by room code means every event for a room lands in the same partition in order. That is
 what lets the stream jobs reason about a turn as a sequence.
+
+The gateway's code has no list of games or event types. It reads the allowed sources and types
+from a schema file at startup. The Doodle Room and AI player schema is bundled as
+`doodle-event-schema.json`, and adding a new source means editing that file, not the gateway.
 
 The gateway answers once the broker has the batch. If a request fails, the sender retries the
 whole batch. That can create duplicates, and the cleaning job removes them by event id.

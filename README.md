@@ -10,6 +10,21 @@ it into game analytics like which words are hardest and how fast people guess.
 
 The full plan and the roadmap are in [DESIGN.md](DESIGN.md).
 
+## Modules
+
+The platform and the one app built on it live in separate Maven modules. Only
+`doodle-analytics` knows anything about games.
+
+| Module | What's in it | Depends on |
+| --- | --- | --- |
+| [`client`](client) | the wire protocol, plus the producer, consumer, and admin client | nothing but the JDK |
+| [`broker`](broker) | the Kafka-like broker, with storage, request handling, and the TCP server | `client`, for the protocol |
+| `stream` | the Flink-like engine, coming in milestone 3 | `client` |
+| [`doodle-analytics`](doodle-analytics) | the ingest gateway and its event schema, and later the jobs and dashboard | `client`, Gson |
+
+The broker depends on the client module because that's where the protocol lives. Kafka is split
+the same way, with its broker depending on its clients module.
+
 ## Status
 
 | Part | State |
@@ -34,6 +49,8 @@ The full plan and the roadmap are in [DESIGN.md](DESIGN.md).
                        └───────────────────────────────────────────┘
 ```
 
+Paths are under `broker/src/main/java/com/ministream/` unless they start with `client/`.
+
 | Layer | File | What it does |
 | --- | --- | --- |
 | Record format | `storage/LogRecord.java` | Encodes one record with its offset, length, CRC32C, timestamp, key, and value |
@@ -44,7 +61,8 @@ The full plan and the roadmap are in [DESIGN.md](DESIGN.md).
 | Offsets | `broker/OffsetStore.java` | Consumer group offsets, stored in the internal `__consumer_offsets` topic |
 | Request handling | `broker/Broker.java` | Decodes each request, runs it, and encodes the response. Long poll fetch lives here |
 | Network | `broker/BrokerServer.java` | TCP server with one thread per connection |
-| Client | `client/*.java` | Batching producer, consumer with committed offsets, and an admin client |
+| Protocol | `client/.../protocol/*.java` | API keys, error codes, and framing shared by the broker and the client |
+| Client | `client/.../client/*.java` | Batching producer, consumer with committed offsets, and an admin client |
 
 ### Design choices
 
@@ -99,6 +117,11 @@ the shared envelope, which means a known source and type, an event id, a room co
 time within the last 7 days, and an object payload. Everything after that, like dropping
 duplicates and normalizing fields, is the job of the cleaning job on the stream engine.
 
+The gateway's code doesn't know about games. The allowed sources and event types come from a
+schema file. By default that's the bundled
+[doodle-event-schema.json](doodle-analytics/src/main/resources/doodle-event-schema.json), which
+covers Doodle Room and the AI player, and `--schema` points it at a different one.
+
 | Response | When |
 | --- | --- |
 | `200` with accepted and rejected counts and a reason for each rejected index | the batch was stored, including its dead letters |
@@ -122,16 +145,16 @@ You need JDK 17 or newer and Maven 3.6 or newer.
 
 ```bash
 mvn package
-java -jar target/mini-stream.jar --port 9092 --data-dir ./data
+java -jar broker/target/mini-stream-broker.jar --port 9092 --data-dir ./data
 ```
 
-Run `java -jar target/mini-stream.jar --help` for the other flags, which cover segment size,
-retention, and fsync behavior.
+Run `java -jar broker/target/mini-stream-broker.jar --help` for the other flags, which cover
+segment size, retention, and fsync behavior.
 
 Then start the gateway in another terminal and send it an event.
 
 ```bash
-java -cp target/mini-stream.jar com.ministream.ingest.IngestMain --port 8090 --broker localhost:9092
+java -jar doodle-analytics/target/doodle-analytics.jar --port 8090 --broker localhost:9092
 
 curl -X POST localhost:8090/v1/events -d "[{\"eventId\": \"e1\", \"source\": \"doodle-room\",
   \"type\": \"GUESS\", \"roomCode\": \"K3QX7\", \"eventTime\": $(date +%s)000, \"payload\": {}}]"
@@ -171,4 +194,5 @@ resuming a consumer group, surviving a restart, a client reconnecting after the 
 long poll timing, error codes, and a consumer recovering after retention deleted its position.
 The gateway tests send real HTTP requests to a gateway backed by a real broker. They read the
 topics back to check where each event landed, and they cover bad bodies, size limits, stats, and
-a broker outage followed by recovery.
+a broker outage followed by recovery. The schema tests check the bundled Doodle schema and that
+malformed schema files are refused at startup.
