@@ -11,6 +11,7 @@ import com.ministream.stream.connectors.PrintSink;
 import com.ministream.stream.runtime.JobHandle;
 import com.ministream.stream.windows.TumblingEventTimeWindows;
 
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -61,29 +62,43 @@ public final class WordStatsJob {
         boolean bounded = false;
         int parallelism = 2;
         long windowSeconds = 60;
+        String outputTopic = "word-stats";
+        Path checkpointDir = null;
+        long checkpointIntervalMs = 2000;
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
                 case "--broker" -> bootstrap = args[++i];
                 case "--bounded" -> bounded = true;
                 case "--parallelism" -> parallelism = Integer.parseInt(args[++i]);
                 case "--window-seconds" -> windowSeconds = Long.parseLong(args[++i]);
+                case "--output-topic" -> outputTopic = args[++i];
+                case "--checkpoint-dir" -> checkpointDir = Path.of(args[++i]);
+                case "--checkpoint-interval-ms" -> checkpointIntervalMs = Long.parseLong(args[++i]);
                 default -> {
-                    System.err.println("usage: WordStatsJob [--broker host:port] [--bounded] [--parallelism N] [--window-seconds N]");
+                    System.err.println("usage: WordStatsJob [--broker host:port] [--bounded] [--parallelism N] [--window-seconds N]\n"
+                            + "                    [--output-topic NAME] [--checkpoint-dir PATH] [--checkpoint-interval-ms N]");
                     System.exit(2);
                 }
             }
         }
 
         StreamEnvironment env = StreamEnvironment.create().setParallelism(parallelism);
+        if (checkpointDir != null) {
+            // Checkpoint regularly, and if earlier runs left checkpoints, carry on from the latest one.
+            env.enableCheckpointing(Duration.ofMillis(checkpointIntervalMs), checkpointDir).restoreFromLatestCheckpoint();
+        }
         DataStream<WindowResult<String, WordStats>> results = build(env, bootstrap, bounded, Duration.ofSeconds(windowSeconds));
         results.sinkTo(BrokerSink.<WindowResult<String, WordStats>>builder()
-                .bootstrap(bootstrap).topic("word-stats").partitions(2)
+                .bootstrap(bootstrap).topic(outputTopic).partitions(2)
                 .key(WindowResult::key).value(WordStats::toJson).build());
         results.map(WordStats::toJson).sinkTo(new PrintSink<>("word-stats")).setParallelism(1);
         results.getSideOutput(LATE).map(e -> "too late for its window: " + e.eventId())
                 .sinkTo(new PrintSink<>("late")).setParallelism(1);
 
         JobHandle job = env.execute("word stats");
+        if (job.restoredFromCheckpoint() > 0) {
+            System.err.println("restored from checkpoint " + job.restoredFromCheckpoint());
+        }
         // Ctrl+C stops the job. Whichever of the hook and main gets there first prints the metrics once.
         AtomicBoolean printed = new AtomicBoolean();
         Runnable printMetrics = () -> {
