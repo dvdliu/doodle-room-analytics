@@ -12,24 +12,31 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.net.Socket;
 import java.nio.ByteBuffer;
+import java.util.HashMap;
 import java.util.Map;
 
 /**
  * One TCP connection to the broker. Requests are sent one at a time, so it is safe to share a
  * connection across threads, but a long poll fetch will hold it until the fetch returns.
+ *
+ * If a request fails with a network error, the socket is dropped and the request throws. The
+ * next request opens a fresh socket. A failed request is never resent automatically, since the
+ * broker may have already applied it, so retrying is left to the caller.
  */
 public final class BrokerConnection implements Closeable {
 
-    private final Socket socket;
-    private final DataInputStream in;
-    private final DataOutputStream out;
+    private final String host;
+    private final int port;
+    private volatile Socket socket;
+    private DataInputStream in;
+    private DataOutputStream out;
     private int nextCorrelationId;
+    private volatile boolean closed;
 
     public BrokerConnection(String host, int port) throws IOException {
-        this.socket = new Socket(host, port);
-        socket.setTcpNoDelay(true);
-        this.in = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
-        this.out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
+        this.host = host;
+        this.port = port;
+        open();
     }
 
     /** Connects to a "host:port" address. */
@@ -41,25 +48,57 @@ public final class BrokerConnection implements Closeable {
         return new BrokerConnection(bootstrap.substring(0, colon), Integer.parseInt(bootstrap.substring(colon + 1)));
     }
 
+    private void open() throws IOException {
+        Socket s = new Socket(host, port);
+        s.setTcpNoDelay(true);
+        socket = s;
+        in = new DataInputStream(new BufferedInputStream(s.getInputStream()));
+        out = new DataOutputStream(new BufferedOutputStream(s.getOutputStream()));
+    }
+
+    private void drop() {
+        Socket s = socket;
+        socket = null;
+        try {
+            if (s != null) {
+                s.close();
+            }
+        } catch (IOException ignored) {
+            // already broken
+        }
+    }
+
     /**
      * Sends a request and waits for its response. Returns the response body positioned just
      * after the error code. Throws MiniStreamException if the broker sent back an error.
      */
     public synchronized ByteBuffer request(ApiKey api, byte[] body) throws IOException {
+        if (closed) {
+            throw new IOException("connection is closed");
+        }
+        if (socket == null) {
+            open();
+        }
         int correlationId = nextCorrelationId++;
         byte[] frame = Wire.build(o -> {
             o.writeShort(api.id);
             o.writeInt(correlationId);
             o.write(body);
         });
-        Wire.writeFrame(out, frame);
-        ByteBuffer response = Wire.readFrame(in);
-        if (response == null) {
-            throw new IOException("broker closed the connection");
-        }
-        int got = response.getInt();
-        if (got != correlationId) {
-            throw new IOException("expected response " + correlationId + " but got " + got);
+        ByteBuffer response;
+        try {
+            Wire.writeFrame(out, frame);
+            response = Wire.readFrame(in);
+            if (response == null) {
+                throw new IOException("broker closed the connection");
+            }
+            int got = response.getInt();
+            if (got != correlationId) {
+                throw new IOException("expected response " + correlationId + " but got " + got);
+            }
+        } catch (IOException e) {
+            drop();
+            throw e;
         }
         MiniStreamException.check(response.getShort(), api.name());
         return response;
@@ -74,7 +113,7 @@ public final class BrokerConnection implements Closeable {
             }
         }));
         int count = r.getInt();
-        Map<String, Integer> out = new java.util.HashMap<>();
+        Map<String, Integer> out = new HashMap<>();
         for (int i = 0; i < count; i++) {
             String name = Wire.readString(r);
             short error = r.getShort();
@@ -94,8 +133,13 @@ public final class BrokerConnection implements Closeable {
         })).getLong();
     }
 
+    /** Not synchronized, so it can cut off a long poll that another thread is waiting on. */
     @Override
     public void close() throws IOException {
-        socket.close();
+        closed = true;
+        Socket s = socket;
+        if (s != null) {
+            s.close();
+        }
     }
 }

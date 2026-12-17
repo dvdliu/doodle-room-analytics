@@ -22,6 +22,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -177,6 +178,24 @@ class BrokerIntegrationTest {
             List<ConsumerRecord> got = pollUntil(consumer, 10, Duration.ofSeconds(5));
             assertEquals(10, got.size());
             assertEquals("e20", got.get(0).valueString());
+        }
+    }
+
+    @Test
+    void clientReconnectsAfterTheServerRestarts() throws Exception {
+        try (AdminClient admin = new AdminClient(bootstrap)) {
+            admin.createTopic("events", 1);
+        }
+        try (Producer producer = new Producer(bootstrap)) {
+            assertEquals(0L, producer.send("events", "k", "before").get(5, TimeUnit.SECONDS));
+
+            int port = server.port();
+            server.close();
+            CompletableFuture<Long> lost = producer.send("events", "k", "lost");
+            assertThrows(ExecutionException.class, () -> lost.get(5, TimeUnit.SECONDS));
+
+            server = BrokerServer.start(broker, port);
+            assertEquals(1L, producer.send("events", "k", "after").get(5, TimeUnit.SECONDS));
         }
     }
 
