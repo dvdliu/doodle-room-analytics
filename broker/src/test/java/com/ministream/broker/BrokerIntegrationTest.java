@@ -133,6 +133,8 @@ class BrokerIntegrationTest {
 
         try (Consumer first = new Consumer(bootstrap, Consumer.Config.of("dashboard"))) {
             first.subscribe("events");
+            assertEquals(0, first.beginningOffset(new TopicPartition("events", 0)));
+            assertEquals(50, first.endOffset(new TopicPartition("events", 0)));
             assertEquals(100, pollUntil(first, 100, Duration.ofSeconds(5)).size());
             first.commitSync();
             assertEquals(50, first.committed(new TopicPartition("events", 0)));

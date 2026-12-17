@@ -135,6 +135,16 @@ public final class Consumer implements Closeable {
         return conn.listOffset(tp, config.reset() == ResetPolicy.EARLIEST ? EARLIEST : LATEST);
     }
 
+    /** The first offset still stored in a partition. */
+    public long beginningOffset(TopicPartition tp) throws IOException {
+        return conn.listOffset(tp, EARLIEST);
+    }
+
+    /** The offset the next record appended to a partition will get, so everything before it exists now. */
+    public long endOffset(TopicPartition tp) throws IOException {
+        return conn.listOffset(tp, LATEST);
+    }
+
     /** The group's committed offset for a partition, or -1 if there is none. */
     public long committed(TopicPartition tp) throws IOException {
         requireGroup();
