@@ -35,7 +35,8 @@ the same way, with its broker depending on its clients module.
 | Load generator with bad, duplicate, and late events | done |
 | Stream engine with parallel operators, backpressure, watermarks, and windows | done |
 | Word stats job, the first job on the engine | done |
-| Checkpointing, keyed state, and joins | next |
+| Checkpointing with aligned barriers, restarts, and restore after a crash | done |
+| Keyed state with expiry and interval joins | next |
 | Analytics jobs and dashboard | planned |
 | Benchmarks against real Kafka and Flink | planned |
 
@@ -212,6 +213,7 @@ which works out how hard each word is from the turns it was drawn in.
 | Timers | `runtime/TimerService` | Event-time timers that fire in order as the watermark passes them |
 | Windows | `windows/*` | Tumbling, sliding, and session windows with allowed lateness and late data side outputs |
 | Connectors | `connectors/*` | Broker source, in bounded or endless mode, and broker sink, plus in-memory ones for tests |
+| Checkpoints | `runtime/CheckpointCoordinator`, `OperatorTask` | Aligned barriers, snapshots of operator state and source offsets, restarts from the latest checkpoint |
 
 ### Design choices
 
@@ -247,7 +249,10 @@ operator state needs no locks. Parallelism comes from more subtasks, not threads
   network. Here records are passed between threads by reference, so functions must not change
   their input.
 - There is no operator chaining, so each operator is its own thread even when two could share one.
-- No checkpointing yet, so a failed job starts over. Milestone 4 adds barrier checkpoints.
+- A checkpoint pauses each subtask briefly while it saves, and state is written with Java
+  serialization. Flink saves in the background and has its own fast serializers.
+- A checkpoint can only be restored with the same parallelism and job graph it was taken with.
+- The broker sink is at least once. Exactly-once results come from writing them as upserts.
 - Only event time. There are no processing-time windows.
 
 ### A real run
@@ -257,6 +262,54 @@ sent 60,000 events in 20 seconds with 3% of them held back to arrive late. The w
 then read the whole topic back with 4 subtasks in 0.4 seconds and wrote 144 window results. Run
 live alongside the load generator with events held back up to 45 seconds, it fired 36 windows a
 second time as late turns came in.
+
+## Checkpoints and recovery
+
+Checkpoints follow the same design as Flink, which comes from the Chandy-Lamport snapshot
+algorithm.
+
+```
+ source ──r r r [B7] r r──▶ ┐
+                            ├─▶ window subtask: once B7 has come in on every input, save state,
+ source ──r r [B7] r r r──▶ ┘                   send B7 on, then process what was held back
+```
+
+1. Every interval, the coordinator asks each source subtask for checkpoint 7. Between polls,
+   the source saves its offset in every partition and sends barrier B7 down all of its outputs.
+2. When B7 arrives on one input of an operator, anything after it on that input is held back,
+   since it belongs after the checkpoint. Once B7 has arrived on every input, the operator saves
+   its state, sends B7 on, and goes back to the held back records. This is called alignment.
+3. Each subtask sends its state to the coordinator, already serialized, so later changes cannot
+   leak in. When all of them have answered, the checkpoint is written to `chk-7.inprogress` and
+   renamed to `chk-7`. The rename is atomic, so a crash halfway leaves the previous checkpoint as
+   the latest. The three newest are kept.
+
+The result is a consistent cut. Every record before the barriers is in the window state and
+every record after them is still unread at the saved offsets. When a subtask fails, the whole
+job is stopped, rebuilt, given its state from the latest checkpoint, and the sources go back to
+the saved offsets. A job started with `restoreFromLatestCheckpoint` does the same after its
+whole process was killed.
+
+Results that were sent after the checkpoint and before the crash get sent again during replay,
+with the same values. Writing results as upserts keyed by word and window, which is what the
+dashboard's database will do, makes the replays harmless.
+
+**Testing the tests.** The recovery test fails a job part way through and checks that every
+window count comes out exactly right. To make sure that test can catch a real mistake, I broke
+alignment on purpose so that an operator saved its state on the first barrier without waiting
+for the others. The test failed in every run, then passed again once alignment was put back.
+
+**A real crash.** I ran two copies of the word stats job live on the same load generator events,
+a baseline and one with checkpoints every second, each writing to its own topic. Partway
+through, the checkpointing copy got `kill -9` and was started again with the same command.
+
+| | Baseline | Killed and restarted |
+| --- | --- | --- |
+| Records written to its topic | 222 | 363, since windows fired again during replay |
+| Rows after keeping the latest value per word and window | 222 | 222 |
+| Rows that differ from the baseline | | 0 |
+
+The restarted copy picked up from checkpoint 17 and finished with exactly the baseline's results.
 
 ## Running it
 
@@ -293,6 +346,10 @@ topic. Leave off `--bounded` to keep it running on live data.
 java -cp doodle-analytics/target/doodle-analytics.jar com.ministream.jobs.WordStatsJob \
   --broker localhost:9092 --parallelism 4 --window-seconds 60 --bounded
 ```
+
+Add `--checkpoint-dir ./checkpoints` to checkpoint every 2 seconds. If the directory already
+has checkpoints, the job carries on from the latest one, so killing it and running the same
+command again picks up where it left off.
 
 Using the client from Java looks like this.
 
@@ -342,3 +399,7 @@ engine. The window tests step the watermark by hand to check firing, late firing
 side output, session merging, and that window state is freed. The connector tests run jobs
 against a real broker in bounded and endless mode. The word stats test runs the load generator
 through the gateway and checks that the job's per word totals match the topic exactly.
+The checkpoint tests check that checkpoints complete and old ones are deleted, that a job failed
+on purpose part way through restarts from a checkpoint and still counts every record exactly
+once, that a stopped job resumes from its checkpoint when started again, that a job without
+checkpoints starts over or gives up, and that restoring with a different parallelism is refused.
