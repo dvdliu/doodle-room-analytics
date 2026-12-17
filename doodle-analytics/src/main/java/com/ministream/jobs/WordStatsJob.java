@@ -8,12 +8,9 @@ import com.ministream.stream.WindowResult;
 import com.ministream.stream.connectors.BrokerSink;
 import com.ministream.stream.connectors.BrokerSource;
 import com.ministream.stream.connectors.PrintSink;
-import com.ministream.stream.runtime.JobHandle;
 import com.ministream.stream.windows.TumblingEventTimeWindows;
 
-import java.nio.file.Path;
 import java.time.Duration;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * How hard each word is. For every word and every window of event time, counts the turns it was
@@ -58,41 +55,27 @@ public final class WordStatsJob {
     }
 
     public static void main(String[] args) throws Exception {
-        String bootstrap = "localhost:9092";
-        boolean bounded = false;
-        int parallelism = 2;
+        JobOptions opts = JobOptions.parse(args);
         long windowSeconds = 60;
         String outputTopic = "word-stats";
-        Path checkpointDir = null;
         String sqlitePath = null;
-        long checkpointIntervalMs = 2000;
-        for (int i = 0; i < args.length; i++) {
-            switch (args[i]) {
-                case "--broker" -> bootstrap = args[++i];
-                case "--bounded" -> bounded = true;
-                case "--parallelism" -> parallelism = Integer.parseInt(args[++i]);
-                case "--window-seconds" -> windowSeconds = Long.parseLong(args[++i]);
-                case "--output-topic" -> outputTopic = args[++i];
-                case "--checkpoint-dir" -> checkpointDir = Path.of(args[++i]);
-                case "--checkpoint-interval-ms" -> checkpointIntervalMs = Long.parseLong(args[++i]);
-                case "--sqlite" -> sqlitePath = args[++i];
+        for (int i = 0; i < opts.extras.size(); i++) {
+            switch (opts.extras.get(i)) {
+                case "--window-seconds" -> windowSeconds = Long.parseLong(opts.extras.get(++i));
+                case "--output-topic" -> outputTopic = opts.extras.get(++i);
+                case "--sqlite" -> sqlitePath = opts.extras.get(++i);
                 default -> {
-                    System.err.println("usage: WordStatsJob [--broker host:port] [--bounded] [--parallelism N] [--window-seconds N]\n"
-                            + "                    [--output-topic NAME] [--checkpoint-dir PATH] [--checkpoint-interval-ms N]\n"
-                            + "                    [--sqlite PATH]");
+                    System.err.println("usage: WordStatsJob " + JobOptions.USAGE
+                            + "\n                    [--window-seconds N] [--output-topic NAME] [--sqlite PATH]");
                     System.exit(2);
                 }
             }
         }
 
-        StreamEnvironment env = StreamEnvironment.create().setParallelism(parallelism);
-        if (checkpointDir != null) {
-            // Checkpoint regularly, and if earlier runs left checkpoints, carry on from the latest one.
-            env.enableCheckpointing(Duration.ofMillis(checkpointIntervalMs), checkpointDir).restoreFromLatestCheckpoint();
-        }
-        DataStream<WindowResult<String, WordStats>> results = build(env, bootstrap, bounded, Duration.ofSeconds(windowSeconds));
+        StreamEnvironment env = opts.environment();
+        DataStream<WindowResult<String, WordStats>> results = build(env, opts.bootstrap, opts.bounded, Duration.ofSeconds(windowSeconds));
         results.sinkTo(BrokerSink.<WindowResult<String, WordStats>>builder()
-                .bootstrap(bootstrap).topic(outputTopic).partitions(2)
+                .bootstrap(opts.bootstrap).topic(outputTopic).partitions(2)
                 .key(WindowResult::key).value(WordStats::toJson).build());
         if (sqlitePath != null) {
             // One writer, since SQLite allows only one at a time.
@@ -101,28 +84,6 @@ public final class WordStatsJob {
         results.map(WordStats::toJson).sinkTo(new PrintSink<>("word-stats")).setParallelism(1);
         results.getSideOutput(LATE).map(e -> "too late for its window: " + e.eventId())
                 .sinkTo(new PrintSink<>("late")).setParallelism(1);
-
-        JobHandle job = env.execute("word stats");
-        if (job.restoredFromCheckpoint() > 0) {
-            System.err.println("restored from checkpoint " + job.restoredFromCheckpoint());
-        }
-        // Ctrl+C stops the job. Whichever of the hook and main gets there first prints the metrics once.
-        AtomicBoolean printed = new AtomicBoolean();
-        Runnable printMetrics = () -> {
-            if (printed.compareAndSet(false, true)) {
-                job.metrics().forEach(System.err::println);
-            }
-        };
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-            job.cancel();
-            try {
-                job.await(Duration.ofSeconds(3));
-            } catch (Exception e) {
-                System.err.println("job stopped with an error: " + e);
-            }
-            printMetrics.run();
-        }));
-        job.await(Duration.ofDays(365));
-        printMetrics.run();
+        JobOptions.runAndReport(env, "word stats");
     }
 }

@@ -66,6 +66,9 @@ public abstract class KeyedProcessFunction<K, IN, OUT> {
         void collect(OUT value);
 
         <X> void output(OutputTag<X> tag, X value);
+
+        /** A named counter shown in the job's metrics, like duplicates dropped. */
+        java.util.concurrent.atomic.AtomicLong counter(String name);
     }
 
     public void open(StateContext state) throws Exception {

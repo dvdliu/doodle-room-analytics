@@ -97,6 +97,10 @@ public final class KeyedProcessOperator<K, IN, OUT> extends StreamOperator<OUT> 
         public <X> void output(OutputTag<X> tag, X value) {
             ctx.collect(tag, value, timestamp);
         }
+
+        public AtomicLong counter(String name) {
+            return ctx.counter(name);
+        }
     };
 
     @Override
