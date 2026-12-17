@@ -150,6 +150,28 @@ public final class WindowOperator<K, IN, ACC, OUT> extends StreamOperator<Window
         }
     }
 
+    /**
+     * What a window subtask saves in a checkpoint. The timers are saved too, so a window that
+     * already fired is not fired again after a restore.
+     */
+    private record Snapshot<K, ACC>(HashMap<K, Map<TimeWindow, ACC>> windows, ArrayList<TimerService.Timer<K, TimeWindow>> timers)
+            implements java.io.Serializable {
+    }
+
+    @Override
+    public Object snapshotState(long checkpointId) {
+        return new Snapshot<>(new HashMap<>(state), timers.snapshot());
+    }
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public void restoreState(Object saved) {
+        Snapshot<K, ACC> s = (Snapshot<K, ACC>) saved;
+        state.clear();
+        s.windows().forEach((key, windows) -> state.put(key, new HashMap<>(windows)));
+        timers.restore(s.timers());
+    }
+
     @Override
     public void processWatermark(long watermark) throws Exception {
         timers.advanceTo(watermark);

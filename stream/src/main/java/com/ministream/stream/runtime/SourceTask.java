@@ -25,6 +25,13 @@ final class SourceTask<T> extends Task {
     private final WatermarkStrategy<T> strategy;
     private SourceReader<T> reader;
     private volatile boolean cancelled;
+    private volatile long requestedCheckpoint;
+    private long lastCheckpoint;
+
+    /** What a source subtask saves in a checkpoint. Split watermarks too, so they do not restart from nothing. */
+    private record Snapshot(java.io.Serializable reader, java.util.HashMap<String, Long> splitMaxTimestamps)
+            implements java.io.Serializable {
+    }
 
     private static final class Split {
         long maxTimestamp = Long.MIN_VALUE;
@@ -37,8 +44,9 @@ final class SourceTask<T> extends Task {
 
     private final Map<String, Split> splits = new HashMap<>();
 
-    SourceTask(String name, int subtaskIndex, int parallelism, Source<T> source, WatermarkStrategy<T> strategy) {
-        super(name, subtaskIndex, parallelism);
+    SourceTask(int operatorId, String name, int subtaskIndex, int parallelism, Source<T> source,
+               WatermarkStrategy<T> strategy, byte[] restoredState) {
+        super(operatorId, name, subtaskIndex, parallelism, restoredState);
         this.source = source;
         this.strategy = strategy;
     }
@@ -47,12 +55,22 @@ final class SourceTask<T> extends Task {
         cancelled = true;
     }
 
+    /** Asks the source thread to inject a barrier after its current poll. Called by the coordinator. */
+    void requestCheckpoint(long id) {
+        requestedCheckpoint = id;
+    }
+
     @Override
     void runTask() throws Exception {
         reader = source.createReader(subtaskIndex, parallelism);
         long start = System.currentTimeMillis();
         for (String s : reader.splits()) {
             splits.put(s, new Split(start));
+        }
+        if (restoredState != null) {
+            Snapshot snap = (Snapshot) StateSerde.fromBytes(restoredState);
+            reader.restoreState(snap.reader());
+            snap.splitMaxTimestamps().forEach((name, max) -> splits.computeIfAbsent(name, k -> new Split(start)).maxTimestamp = max);
         }
         if (splits.isEmpty()) {
             setOutputIdle(true); // nothing to read, so never hold anyone's watermark back
@@ -68,6 +86,11 @@ final class SourceTask<T> extends Task {
                 lastWatermarkAt = now;
                 emitPeriodicWatermark(now);
             }
+            long checkpoint = requestedCheckpoint;
+            if (checkpoint > lastCheckpoint && more) {
+                lastCheckpoint = checkpoint;
+                injectBarrier(checkpoint);
+            }
         }
         if (cancelled || Thread.currentThread().isInterrupted()) {
             return;
@@ -76,6 +99,17 @@ final class SourceTask<T> extends Task {
         setOutputIdle(false);
         emitWatermark(Long.MAX_VALUE);
         broadcast(EndOfStream.INSTANCE);
+    }
+
+    /**
+     * Saves where the reader is, then sends the barrier. Every record sent before this point is in
+     * the checkpoint, and the reader will resume right after them.
+     */
+    private void injectBarrier(long checkpointId) throws Exception {
+        java.util.HashMap<String, Long> maxTimestamps = new java.util.HashMap<>();
+        splits.forEach((name, s) -> maxTimestamps.put(name, s.maxTimestamp));
+        acknowledgeCheckpoint(checkpointId, new Snapshot(reader.snapshotState(), maxTimestamps));
+        broadcast(new CheckpointBarrier(checkpointId));
     }
 
     private void collect(T value, String splitName) throws InterruptedException {

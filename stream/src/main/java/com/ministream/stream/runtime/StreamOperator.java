@@ -27,6 +27,18 @@ public abstract class StreamOperator<OUT> {
     public void onProcessingTime(long nowMillis) throws Exception {
     }
 
+    /**
+     * Returns this operator's state for checkpoint checkpointId, once the barrier has arrived on
+     * every input. It is serialized right away, so it must be Serializable. Null means no state.
+     */
+    public Object snapshotState(long checkpointId) throws Exception {
+        return null;
+    }
+
+    /** Loads state saved by snapshotState. Called after open and before the first record. */
+    public void restoreState(Object state) throws Exception {
+    }
+
     /** Called once when all input is done, after the final MAX watermark. */
     public void endInput() throws Exception {
     }

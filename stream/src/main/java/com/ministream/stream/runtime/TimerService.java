@@ -12,7 +12,8 @@ import java.util.Set;
  */
 public final class TimerService<K, N> {
 
-    private record Timer<K, N>(long time, K key, N namespace) {
+    /** One timer. Serializable so timers can be part of a checkpoint. */
+    public record Timer<K, N>(long time, K key, N namespace) implements java.io.Serializable {
     }
 
     private final PriorityQueue<Timer<K, N>> queue = new PriorityQueue<>((a, b) -> Long.compare(a.time(), b.time()));
@@ -43,6 +44,18 @@ public final class TimerService<K, N> {
             Timer<K, N> t = queue.poll();
             registered.remove(t);
             target.onEventTime(t.time(), t.key(), t.namespace());
+        }
+    }
+
+    /** Every pending timer, for a checkpoint. */
+    public java.util.ArrayList<Timer<K, N>> snapshot() {
+        return new java.util.ArrayList<>(queue);
+    }
+
+    /** Puts back timers saved by snapshot. */
+    public void restore(java.util.List<Timer<K, N>> saved) {
+        for (Timer<K, N> t : saved) {
+            register(t.time(), t.key(), t.namespace());
         }
     }
 

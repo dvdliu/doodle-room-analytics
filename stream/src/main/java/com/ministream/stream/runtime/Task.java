@@ -13,22 +13,38 @@ abstract class Task implements Runnable {
 
     static final Object MAIN = new Object();
 
+    final int operatorId;
     final String name;
     final int subtaskIndex;
     final int parallelism;
     final TaskMetrics metrics;
-    JobHandle job;
+    /** The checkpointed state this subtask starts from, or null to start fresh. */
+    final byte[] restoredState;
+    Attempt attempt;
+    volatile boolean finished;
 
     private final Map<Object, List<EdgeWriter>> outputsByTag = new HashMap<>();
     private final List<EdgeWriter> allOutputs = new ArrayList<>();
     private long lastEmittedWatermark = Long.MIN_VALUE;
     boolean outputIdle;
 
-    Task(String name, int subtaskIndex, int parallelism) {
+    Task(int operatorId, String name, int subtaskIndex, int parallelism, byte[] restoredState) {
+        this.operatorId = operatorId;
         this.name = name;
         this.subtaskIndex = subtaskIndex;
         this.parallelism = parallelism;
+        this.restoredState = restoredState;
         this.metrics = new TaskMetrics(name, subtaskIndex);
+    }
+
+    /** Names this subtask's state in a checkpoint. Stays the same as long as the job graph does. */
+    String key() {
+        return operatorId + "-" + subtaskIndex;
+    }
+
+    /** Serializes the state right away, in this thread, so later changes cannot leak into the checkpoint. */
+    void acknowledgeCheckpoint(long checkpointId, Object state) throws java.io.IOException {
+        attempt.acknowledge(checkpointId, this, StateSerde.toBytes(state));
     }
 
     void addOutput(EdgeWriter writer) {
@@ -127,10 +143,11 @@ abstract class Task implements Runnable {
     public final void run() {
         try {
             runTask();
+            finished = true;
         } catch (InterruptedException | TaskInterrupted e) {
             // Cancelled, or another task failed and the job is shutting down.
         } catch (Throwable t) {
-            job.fail(this, t);
+            attempt.fail(this, t);
         } finally {
             cleanup();
         }

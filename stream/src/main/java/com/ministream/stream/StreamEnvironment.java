@@ -2,11 +2,13 @@ package com.ministream.stream;
 
 import com.ministream.stream.connectors.CollectionSource;
 import com.ministream.stream.connectors.Source;
+import com.ministream.stream.runtime.JobConfig;
 import com.ministream.stream.runtime.JobHandle;
 import com.ministream.stream.runtime.JobRunner;
 import com.ministream.stream.runtime.StreamOperator;
 import com.ministream.stream.runtime.Transformation;
 
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -27,6 +29,12 @@ public final class StreamEnvironment {
     private final List<Transformation> graph = new ArrayList<>();
     private int parallelism = 1;
     private int bufferCapacity = 1024;
+    private Path checkpointDir;
+    private long checkpointIntervalMs;
+    private long checkpointTimeoutMs = 60_000;
+    private Integer maxRestarts;
+    private long restartDelayMs = 1000;
+    private boolean restoreOnStart;
 
     private StreamEnvironment() {
     }
@@ -53,6 +61,42 @@ public final class StreamEnvironment {
         return this;
     }
 
+    /**
+     * Takes a checkpoint every interval and keeps the latest few in dir. A job that fails then
+     * restarts from its latest checkpoint instead of from the beginning, so its state and its
+     * position in every source are as if the failure never happened.
+     */
+    public StreamEnvironment enableCheckpointing(Duration interval, Path dir) {
+        this.checkpointIntervalMs = interval.toMillis();
+        this.checkpointDir = dir;
+        return this;
+    }
+
+    /** Abandons a checkpoint that is not done in this time. One minute by default. */
+    public StreamEnvironment setCheckpointTimeout(Duration timeout) {
+        this.checkpointTimeoutMs = timeout.toMillis();
+        return this;
+    }
+
+    /**
+     * How many times to restart a failed job, and how long to wait first. With checkpointing on,
+     * the default is 3 restarts one second apart. Without it, a failed job is not restarted.
+     */
+    public StreamEnvironment setRestartStrategy(int restarts, Duration delay) {
+        this.maxRestarts = restarts;
+        this.restartDelayMs = delay.toMillis();
+        return this;
+    }
+
+    /**
+     * Starts the job from the latest checkpoint in the checkpoint directory, if there is one. This
+     * is how a job picks up where it left off after its whole process was killed.
+     */
+    public StreamEnvironment restoreFromLatestCheckpoint() {
+        this.restoreOnStart = true;
+        return this;
+    }
+
     public <T> DataStream<T> fromSource(Source<T> source, WatermarkStrategy<T> watermarks, String name) {
         Transformation t = Transformation.source(graph.size(), name, source, watermarks);
         graph.add(t);
@@ -75,7 +119,13 @@ public final class StreamEnvironment {
         if (graph.isEmpty()) {
             throw new IllegalStateException("the job has no sources");
         }
-        return JobRunner.start(jobName, List.copyOf(graph), parallelism, bufferCapacity);
+        if (restoreOnStart && checkpointDir == null) {
+            throw new IllegalStateException("restoring needs checkpointing enabled with a directory");
+        }
+        int restarts = maxRestarts != null ? maxRestarts : checkpointDir != null ? 3 : 0;
+        JobConfig config = new JobConfig(parallelism, bufferCapacity, checkpointDir, checkpointIntervalMs,
+                checkpointTimeoutMs, restarts, restartDelayMs, restoreOnStart);
+        return JobRunner.start(jobName, List.copyOf(graph), config);
     }
 
     /** Runs a bounded job to the end, throwing if it fails or takes longer than the timeout. */

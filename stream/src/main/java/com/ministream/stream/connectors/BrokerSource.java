@@ -99,6 +99,22 @@ public final class BrokerSource<T> implements Source<T> {
                 return names;
             }
 
+            /** The next offset to read in each partition. */
+            @Override
+            public java.io.Serializable snapshotState() throws IOException {
+                HashMap<Integer, Long> offsets = new HashMap<>();
+                for (TopicPartition tp : mine) {
+                    offsets.put(tp.partition(), consumer.position(tp));
+                }
+                return offsets;
+            }
+
+            @Override
+            @SuppressWarnings("unchecked")
+            public void restoreState(java.io.Serializable state) {
+                ((Map<Integer, Long>) state).forEach((partition, offset) -> consumer.seek(new TopicPartition(topic, partition), offset));
+            }
+
             @Override
             public boolean pollNext(ReaderOutput<T> output, long maxWaitMs) throws Exception {
                 if (mine.isEmpty() || (bounded && reachedEnd())) {

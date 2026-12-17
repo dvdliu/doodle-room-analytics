@@ -18,6 +18,18 @@ public interface SourceReader<T> extends AutoCloseable {
      */
     boolean pollNext(ReaderOutput<T> output, long maxWaitMs) throws Exception;
 
+    /**
+     * Where this reader is in each split, such as the next offset per partition, for a
+     * checkpoint. Called between polls, so it matches exactly the records sent so far.
+     */
+    default java.io.Serializable snapshotState() throws Exception {
+        return null;
+    }
+
+    /** Moves the reader back to a position saved by snapshotState, before the first poll. */
+    default void restoreState(java.io.Serializable state) throws Exception {
+    }
+
     @Override
     default void close() throws Exception {
     }

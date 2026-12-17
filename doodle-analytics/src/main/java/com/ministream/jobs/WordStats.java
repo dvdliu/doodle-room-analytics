@@ -31,7 +31,7 @@ public record WordStats(String word, long turns, long guessers, long correctGues
     }
 
     /** Running totals for one word in one window. */
-    public static final class Totals {
+    public static final class Totals implements java.io.Serializable {
         String word;
         long turns;
         long guessers;

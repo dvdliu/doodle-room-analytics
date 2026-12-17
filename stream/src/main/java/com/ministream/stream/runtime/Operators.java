@@ -62,6 +62,13 @@ public final class Operators {
                 writer.write((T) record.value(), record.timestamp());
             }
 
+            /** Everything before the barrier must really be written before the checkpoint counts. */
+            @Override
+            public Object snapshotState(long checkpointId) throws Exception {
+                writer.flush();
+                return null;
+            }
+
             @Override
             public void endInput() throws Exception {
                 writer.flush();

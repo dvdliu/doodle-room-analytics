@@ -1,7 +1,7 @@
 package com.ministream.stream.windows;
 
 /** A window of event time from start, inclusive, to end, exclusive, in epoch milliseconds. */
-public record TimeWindow(long start, long end) {
+public record TimeWindow(long start, long end) implements java.io.Serializable {
 
     public TimeWindow {
         if (end <= start) {
