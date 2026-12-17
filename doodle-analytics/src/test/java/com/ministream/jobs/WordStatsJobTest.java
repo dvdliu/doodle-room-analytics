@@ -80,7 +80,10 @@ class WordStatsJobTest {
 
         StreamEnvironment env = StreamEnvironment.create().setParallelism(4);
         CollectSink<WindowResult<String, WordStats>> sink = new CollectSink<>();
-        WordStatsJob.build(env, bootstrap, true, Duration.ofSeconds(1)).sinkTo(sink).setParallelism(1);
+        String db = dataDir.resolve("analytics.db").toString();
+        var results = WordStatsJob.build(env, bootstrap, true, Duration.ofSeconds(1));
+        results.sinkTo(sink).setParallelism(1);
+        results.sinkTo(WordStats.sqliteSink(db)).setParallelism(1);
         env.executeAndWait("word stats", Duration.ofSeconds(30));
 
         Map<String, Long> actualTurns = new HashMap<>();
@@ -91,5 +94,18 @@ class WordStatsJobTest {
             actualTurns.merge(r.key(), r.value().turns(), Long::sum);
         }
         assertEquals(expectedTurns, actualTurns);
+
+        // The same totals landed in SQLite, one row per word and window.
+        Map<String, Long> tableTurns = new HashMap<>();
+        long rows = 0;
+        try (java.sql.Connection c = java.sql.DriverManager.getConnection("jdbc:sqlite:" + db);
+             java.sql.ResultSet rs = c.createStatement().executeQuery("SELECT word, turns FROM word_stats")) {
+            while (rs.next()) {
+                rows++;
+                tableTurns.merge(rs.getString(1), rs.getLong(2), Long::sum);
+            }
+        }
+        assertEquals(expectedTurns, tableTurns);
+        assertEquals(sink.values().stream().map(r -> r.key() + "@" + r.windowStart()).distinct().count(), rows);
     }
 }

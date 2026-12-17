@@ -64,6 +64,7 @@ public final class WordStatsJob {
         long windowSeconds = 60;
         String outputTopic = "word-stats";
         Path checkpointDir = null;
+        String sqlitePath = null;
         long checkpointIntervalMs = 2000;
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
@@ -74,9 +75,11 @@ public final class WordStatsJob {
                 case "--output-topic" -> outputTopic = args[++i];
                 case "--checkpoint-dir" -> checkpointDir = Path.of(args[++i]);
                 case "--checkpoint-interval-ms" -> checkpointIntervalMs = Long.parseLong(args[++i]);
+                case "--sqlite" -> sqlitePath = args[++i];
                 default -> {
                     System.err.println("usage: WordStatsJob [--broker host:port] [--bounded] [--parallelism N] [--window-seconds N]\n"
-                            + "                    [--output-topic NAME] [--checkpoint-dir PATH] [--checkpoint-interval-ms N]");
+                            + "                    [--output-topic NAME] [--checkpoint-dir PATH] [--checkpoint-interval-ms N]\n"
+                            + "                    [--sqlite PATH]");
                     System.exit(2);
                 }
             }
@@ -91,6 +94,10 @@ public final class WordStatsJob {
         results.sinkTo(BrokerSink.<WindowResult<String, WordStats>>builder()
                 .bootstrap(bootstrap).topic(outputTopic).partitions(2)
                 .key(WindowResult::key).value(WordStats::toJson).build());
+        if (sqlitePath != null) {
+            // One writer, since SQLite allows only one at a time.
+            results.sinkTo(WordStats.sqliteSink(sqlitePath)).setParallelism(1).name("SQLite");
+        }
         results.map(WordStats::toJson).sinkTo(new PrintSink<>("word-stats")).setParallelism(1);
         results.getSideOutput(LATE).map(e -> "too late for its window: " + e.eventId())
                 .sinkTo(new PrintSink<>("late")).setParallelism(1);

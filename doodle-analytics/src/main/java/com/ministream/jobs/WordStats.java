@@ -30,6 +30,36 @@ public record WordStats(String word, long turns, long guessers, long correctGues
         return o.toString();
     }
 
+    /**
+     * Upserts results into a word_stats table keyed by word and window start, so a window that
+     * fires again, late or after a restore, overwrites its row.
+     */
+    public static com.ministream.stream.connectors.JdbcUpsertSink<WindowResult<String, WordStats>> sqliteSink(String dbPath) {
+        return com.ministream.stream.connectors.JdbcUpsertSink.<WindowResult<String, WordStats>>builder()
+                .url("jdbc:sqlite:" + dbPath)
+                .setupSql("PRAGMA journal_mode=WAL") // lets the dashboard read while the job writes
+                .setupSql("PRAGMA busy_timeout=5000")
+                .createTable("""
+                        CREATE TABLE IF NOT EXISTS word_stats (
+                            word TEXT NOT NULL,
+                            window_start INTEGER NOT NULL,
+                            window_end INTEGER NOT NULL,
+                            turns INTEGER NOT NULL,
+                            guessers INTEGER NOT NULL,
+                            correct_guesses INTEGER NOT NULL,
+                            correct_rate REAL NOT NULL,
+                            average_seconds_used REAL NOT NULL,
+                            late_firing INTEGER NOT NULL,
+                            PRIMARY KEY (word, window_start))""")
+                .table("word_stats")
+                .columns("word", "window_start", "window_end", "turns", "guessers", "correct_guesses",
+                        "correct_rate", "average_seconds_used", "late_firing")
+                .keyColumns("word", "window_start")
+                .values(r -> new Object[]{r.key(), r.windowStart(), r.windowEnd(), r.value().turns(), r.value().guessers(),
+                        r.value().correctGuesses(), r.value().correctRate(), r.value().averageSecondsUsed(), r.lateFiring() ? 1 : 0})
+                .build();
+    }
+
     /** Running totals for one word in one window. */
     public static final class Totals implements java.io.Serializable {
         String word;
