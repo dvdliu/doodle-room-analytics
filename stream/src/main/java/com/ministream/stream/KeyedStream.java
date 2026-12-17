@@ -21,6 +21,11 @@ public class KeyedStream<K, T> extends DataStream<T> {
         return key;
     }
 
+    /** Cuts each key's records into event-time windows. */
+    public WindowedStream<K, T> window(com.ministream.stream.windows.WindowAssigner assigner) {
+        return new WindowedStream<>(this, assigner);
+    }
+
     @Override
     Transformation.Exchange exchange() {
         return Transformation.Exchange.HASH;
