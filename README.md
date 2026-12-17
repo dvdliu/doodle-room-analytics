@@ -37,7 +37,8 @@ the same way, with its broker depending on its clients module.
 | Word stats job, the first job on the engine | done |
 | Checkpointing with aligned barriers, restarts, and restore after a crash | done |
 | Keyed state with time to live, keyed process functions, and interval joins | done |
-| SQLite upsert sink | next |
+| JDBC upsert sink, with word stats written to SQLite | done |
+| Cleaning job, analytics jobs, and dashboard | next |
 | Analytics jobs and dashboard | planned |
 | Benchmarks against real Kafka and Flink | planned |
 
@@ -85,6 +86,14 @@ clean shutdown it trusts the saved index and skips the scan.
 **Committed offsets are stored in the broker's own log.** Commits go into the internal
 `__consumer_offsets` topic and the broker replays it on startup. Kafka does the same thing, so
 there is no second database to keep in sync.
+
+**Clients retry what is safe to repeat.** A fetch, a metadata lookup, an offset lookup, or an
+offset commit gives the same result if sent twice, so on a network error the client retries it a
+few times on a fresh connection. A produce is not retried there, since the broker may already
+have stored it. The gateway answers 503 instead and the sender retries the whole batch, and the
+cleaning job drops the repeats by event id. I added this after two runs, one in a test and one
+in a live job, where a connection to the broker was reset for a reason I could not pin down or
+reproduce under heavy load, so the broker now also logs the reason whenever a connection ends.
 
 **Consumers wait on the broker.** A fetch with nothing to return waits on the broker until an
 append arrives or the timeout passes. So an idle consumer costs one open request instead of a
@@ -264,7 +273,7 @@ which works out how hard each word is from the turns it was drawn in.
 | Event time | `WatermarkStrategy`, `runtime/SourceTask` | Watermarks per partition, the minimum across channels, and idleness |
 | Timers | `runtime/TimerService` | Event-time timers that fire in order as the watermark passes them |
 | Windows | `windows/*` | Tumbling, sliding, and session windows with allowed lateness and late data side outputs |
-| Connectors | `connectors/*` | Broker source, in bounded or endless mode, and broker sink, plus in-memory ones for tests |
+| Connectors | `connectors/*` | Broker source, in bounded or endless mode, broker sink, JDBC upsert sink, plus in-memory ones for tests |
 | Keyed state | `state/*`, `operators/KeyedProcessOperator` | Value and map state per key, with time to live, and event-time timers per key |
 | Interval joins | `operators/IntervalJoinOperator` | Joins two keyed streams on key and a range of event time |
 | Checkpoints | `runtime/CheckpointCoordinator`, `OperatorTask` | Aligned barriers, snapshots of operator state and source offsets, restarts from the latest checkpoint |
@@ -310,6 +319,7 @@ operator state needs no locks. Parallelism comes from more subtasks, not threads
 - Everything kept in state must be Serializable. A job that keeps something that is not fails at
   its first checkpoint with a message naming the class.
 - The broker sink is at least once. Exactly-once results come from writing them as upserts.
+- A checkpoint directory belongs to one running job at a time, enforced with a file lock.
 - Only event time. There are no processing-time windows.
 
 ### A real run
@@ -348,8 +358,19 @@ the saved offsets. A job started with `restoreFromLatestCheckpoint` does the sam
 whole process was killed.
 
 Results that were sent after the checkpoint and before the crash get sent again during replay,
-with the same values. Writing results as upserts keyed by word and window, which is what the
-dashboard's database will do, makes the replays harmless.
+with the same values. Writing results as upserts keyed by word and window makes the replays
+harmless.
+
+### Writing results to SQLite
+
+`JdbcUpsertSink` writes each result as `INSERT ... ON CONFLICT (key) DO UPDATE`, so a result
+written twice leaves one row with the same values. Rows go into one transaction that commits
+when the checkpoint barrier reaches the sink, when the input ends, and about every second on a
+timer, so a live job's results show up without waiting for a checkpoint. If the job fails, the
+uncommitted rows roll back with the failed attempt and the restored job writes them again. The
+sink only uses `java.sql`, so the engine has no database code. The word stats job adds the
+SQLite driver and writes to a `word_stats` table keyed by word and window start, in WAL mode
+so a dashboard can read while the job writes.
 
 **Testing the tests.** The recovery test fails a job part way through and checks that every
 window count comes out exactly right. To make sure that test can catch a real mistake, I broke
@@ -363,16 +384,29 @@ once a checkpoint barrier flushes it, like a transactional sink, so the final an
 from restored state and replay alone. With that, the broken restore fails every run.
 
 **A real crash.** I ran two copies of the word stats job live on the same load generator events,
-a baseline and one with checkpoints every second, each writing to its own topic. Partway
-through, the checkpointing copy got `kill -9` and was started again with the same command.
+a baseline and one with checkpoints every second, each writing to its own SQLite database.
+Partway through, the checkpointing copy got `kill -9` and was started again with the same
+command, then the two tables were compared row by row.
 
 | | Baseline | Killed and restarted |
 | --- | --- | --- |
-| Records written to its topic | 222 | 363, since windows fired again during replay |
-| Rows after keeping the latest value per word and window | 222 | 222 |
-| Rows that differ from the baseline | | 0 |
+| Rows in its table | 193 | 193 |
+| Total turns counted | 950 | 950 |
+| Rows that differ | | 0 |
 
-The restarted copy picked up from checkpoint 17 and finished with exactly the baseline's results.
+The restarted copy picked up from checkpoint 14, and no copy of the killed process was left
+running. Getting this result right took a few tries, and each wrong result was a real problem.
+
+- My first version of the test started the jobs through a shell function, so `kill -9` only hit
+  the shell around the job and the job kept running. A second copy then started next to it on
+  the same checkpoints. An earlier version of this README reported that run as a pass, which it
+  was not. The test now checks that the process it kills really is the job and that nothing of
+  it survives. Running two jobs on one checkpoint directory now fails at startup, since the
+  directory is locked.
+- Once the kill was real, the tables still differed, but this time the baseline was wrong. The
+  SQLite sink only checked its commit interval when a record arrived, so the last burst of
+  results before the input went quiet sat uncommitted and was rolled back when the job stopped.
+  The sink now commits on a timer.
 
 ## Running it
 
@@ -410,7 +444,8 @@ java -cp doodle-analytics/target/doodle-analytics.jar com.ministream.jobs.WordSt
   --broker localhost:9092 --parallelism 4 --window-seconds 60 --bounded
 ```
 
-Add `--checkpoint-dir ./checkpoints` to checkpoint every 2 seconds. If the directory already
+Add `--sqlite analytics.db` to also write every result into a SQLite table. Add
+`--checkpoint-dir ./checkpoints` to checkpoint every 2 seconds. If the directory already
 has checkpoints, the job carries on from the latest one, so killing it and running the same
 command again picks up where it left off.
 
@@ -470,4 +505,8 @@ The keyed state tests cover state kept per key, time to live and the cleanup swe
 key, snapshots, and running totals that come out exactly right across a failure. The join tests
 cover the bounds in both arrival orders, buffers emptying as the watermark moves, late records,
 snapshots, a parallel join across a failure checked against a brute force join, and the error
-for state that cannot be serialized.
+for state that cannot be serialized. The SQLite tests check that writing a key again updates its
+row, that rows not committed by a checkpoint roll back, that a live job commits the end of a
+burst while its input is quiet, and that the word stats table matches the expected totals.
+Another broker test drops every connection while a consumer is reading and checks that it
+carries on.

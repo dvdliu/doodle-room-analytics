@@ -220,10 +220,16 @@ Built in milestone 4 so far
 - Interval joins between two keyed streams on event time. The AI guess quality job uses one to
   match each guess attempt with the end of its turn, which says what the word was.
 
-Still to build in milestone 4
-- Exactly-once output. The SQLite sink upserts by a deterministic key, such as window plus word,
-  so replaying after a crash rewrites the same rows instead of double counting. The broker sink
-  is at least once, and the jobs that read its topics tolerate duplicates by event id.
+- Exactly-once output. The JDBC upsert sink writes `INSERT ... ON CONFLICT DO UPDATE` and commits
+  at checkpoints and on a timer, so replaying after a crash rewrites the same rows instead of
+  double counting. Tested with `kill -9` on a live job writing to SQLite against a baseline.
+
+Notes for later
+- The broker sink is at least once. Making it exactly once would need transactions in the broker,
+  so for now the jobs that read its topics drop duplicates by event id.
+- The dashboard should open the SQLite file read only, and only once it exists. A reader that
+  creates the file at the same moment as the sink can make SQLite treat the sink's file as moved
+  and refuse its writes, which a test ran into.
 
 ### 4. Jobs
 
@@ -267,8 +273,8 @@ is running.
 | 1 | Broker with segmented log, index, recovery, retention, offsets topic, long poll, TCP protocol, Java client, tests | done |
 | 2 | Event schema, ingest gateway with dead letters, Doodle Room `EventPublisher` and bot flag, AI player telemetry, load generator | done |
 | 3 | Stream engine core with operators, keyBy, parallelism, backpressure, broker sink, event time, watermarks, windows | done |
-| 4 | Keyed state with expiry, interval joins, barrier checkpointing, recovery, upsert sink, crash test | in progress, only the SQLite upsert sink left |
-| 5 | Cleaning job, game and AI analytics jobs, SQLite sink, dashboard | |
+| 4 | Keyed state with expiry, interval joins, barrier checkpointing, recovery, upsert sink, crash test | done |
+| 5 | Cleaning job, game and AI analytics jobs, SQLite sink, dashboard | next |
 | 6 | Benchmarks against real Kafka and Flink in docker-compose | |
 | 7 | Website project page, diagram, demo video | |
 
