@@ -58,6 +58,7 @@ public final class IngestGateway implements Closeable {
      * @param maxBodyBytes      larger request bodies get a 413
      * @param maxEventsPerBatch larger batches get a 413
      * @param produceTimeout    how long to wait for the broker before answering 503
+     * @param schema            the sources and event types to accept
      */
     public record Config(
             int port,
@@ -67,20 +68,27 @@ public final class IngestGateway implements Closeable {
             String deadLetterTopic,
             int maxBodyBytes,
             int maxEventsPerBatch,
-            Duration produceTimeout) {
+            Duration produceTimeout,
+            EventSchema schema) {
 
-        public static Config defaults(String bootstrap) {
-            return new Config(8090, bootstrap, "raw-events", 4, "dead-letters", 1024 * 1024, 1000, Duration.ofSeconds(10));
+        public static Config defaults(String bootstrap, EventSchema schema) {
+            return new Config(8090, bootstrap, "raw-events", 4, "dead-letters", 1024 * 1024, 1000,
+                    Duration.ofSeconds(10), schema);
         }
 
         public Config withPort(int newPort) {
             return new Config(newPort, bootstrap, rawTopic, rawPartitions, deadLetterTopic,
-                    maxBodyBytes, maxEventsPerBatch, produceTimeout);
+                    maxBodyBytes, maxEventsPerBatch, produceTimeout, schema);
+        }
+
+        public Config withRawPartitions(int partitions) {
+            return new Config(port, bootstrap, rawTopic, partitions, deadLetterTopic,
+                    maxBodyBytes, maxEventsPerBatch, produceTimeout, schema);
         }
 
         public Config withProduceTimeout(Duration timeout) {
             return new Config(port, bootstrap, rawTopic, rawPartitions, deadLetterTopic,
-                    maxBodyBytes, maxEventsPerBatch, timeout);
+                    maxBodyBytes, maxEventsPerBatch, timeout, schema);
         }
     }
 
@@ -99,7 +107,7 @@ public final class IngestGateway implements Closeable {
     private IngestGateway(Config config, Clock clock, Producer producer, HttpServer server) {
         this.config = config;
         this.clock = clock;
-        this.validator = EnvelopeValidator.withDefaults(clock);
+        this.validator = EnvelopeValidator.withDefaults(config.schema(), clock);
         this.producer = producer;
         this.server = server;
         AtomicInteger counter = new AtomicInteger();

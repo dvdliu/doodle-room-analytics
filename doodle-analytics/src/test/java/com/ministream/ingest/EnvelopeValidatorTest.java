@@ -17,7 +17,7 @@ class EnvelopeValidatorTest {
 
     private static final long NOW = 1_765_990_000_000L;
     private final EnvelopeValidator validator =
-            EnvelopeValidator.withDefaults(Clock.fixed(Instant.ofEpochMilli(NOW), ZoneOffset.UTC));
+            EnvelopeValidator.withDefaults(EventSchema.doodle(), Clock.fixed(Instant.ofEpochMilli(NOW), ZoneOffset.UTC));
 
     private static JsonObject event() {
         return JsonParser.parseString("""

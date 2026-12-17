@@ -45,7 +45,7 @@ class IngestGatewayTest {
         brokerServer = BrokerServer.start(broker, 0);
         bootstrap = "localhost:" + brokerServer.port();
         gateway = IngestGateway.start(
-                IngestGateway.Config.defaults(bootstrap).withPort(0).withProduceTimeout(Duration.ofSeconds(2)),
+                IngestGateway.Config.defaults(bootstrap, EventSchema.doodle()).withPort(0).withProduceTimeout(Duration.ofSeconds(2)),
                 Clock.systemUTC());
     }
 
